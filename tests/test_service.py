@@ -239,3 +239,28 @@ class PositionTest(unittest.TestCase):
         rows = run(store.all("SELECT name, position FROM entries WHERE date = '2026-03-03' ORDER BY position"))
         self.assertEqual([r["position"] for r in rows], [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual([r["name"] for r in rows[-2:]], ["Apple", "Pear"])
+
+
+class NudgeTest(unittest.TestCase):
+    def test_due_at_nine_in_the_evening_local(self):
+        nine_pm = datetime(2026, 3, 4, 2, 10, tzinfo=timezone.utc)  # 21:10 in Toronto, Mar 3
+        _, tracker = fresh(nine_pm)
+        self.assertTrue(run(tracker.nudge_due()))
+        _, tracker = fresh(EVENING)  # 18:00
+        self.assertFalse(run(tracker.nudge_due()))
+
+    def test_the_hour_can_change(self):
+        store, tracker = fresh(EVENING)
+        run(store.run("INSERT INTO settings (key, value) VALUES ('nudge_hour', '18')"))
+        self.assertTrue(run(Tracker(store, lambda: EVENING).nudge_due()))
+
+    def test_the_note(self):
+        _, tracker = fresh()
+        note = run(tracker.evening_note())
+        self.assertTrue(note.text.startswith("Today: 1,180 of 2,000, 820 left. Protein 80 g of 110 to 140."))
+        self.assertIn("Protein is 30 g short.", note.text)
+        self.assertIn("For your friend: Today's totals: calories = 1,180", note.text)
+
+    def test_nothing_logged(self):
+        _, tracker = fresh(datetime(2026, 3, 5, 2, 0, tzinfo=timezone.utc))  # Mar 4, nothing logged
+        self.assertTrue(run(tracker.evening_note()).text.startswith("Nothing logged today."))

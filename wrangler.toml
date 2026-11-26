@@ -16,5 +16,10 @@ binding = "DB"
 database_name = "calorie-tracker"
 database_id = "29aa7a3c-81ef-422a-abc8-ff53e10b02b6"
 
+# Hourly: the Worker checks whether it is the owner's nudge hour where they are, and sends the
+# evening note only then, and only if the secret NTFY_TOPIC is set.
+[triggers]
+crons = ["0 * * * *"]
+
 [observability]
 enabled = true

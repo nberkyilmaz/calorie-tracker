@@ -2,6 +2,7 @@
 
     POST /mcp/<token>     the connector (Streamable HTTP; the token can also come as a Bearer header on /mcp)
     GET  /api/overview    everything the dashboard draws          (Bearer token)
+    GET  /api/nudge       the evening note, as the 9 pm push would send it (Bearer token)
     POST /api/tool        run one tool by name, from the dashboard (Bearer token)
     GET  /health          is it up
 
@@ -64,6 +65,9 @@ async def route(method: str, url: str, header: Header, body: str, store: Store, 
         tracker = Tracker(store, now)
         if path == "/api/overview" and method == "GET":
             return _json(200, await tracker.overview())
+        if path == "/api/nudge" and method == "GET":
+            note = await tracker.evening_note()
+            return _json(200, {"text": note.text, "due": await tracker.nudge_due()})
         if path == "/api/tool" and method == "POST":
             try:
                 request = json.loads(body or "{}")

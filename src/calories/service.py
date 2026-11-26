@@ -394,6 +394,31 @@ class Tracker:
             text += " Eaten: " + "; ".join(foods) + "."
         return Reply(text, {"message": message, "foods": foods, "date": when.isoformat()})
 
+    # --- the evening nudge ------------------------------------------------------
+
+    async def nudge_due(self) -> bool:
+        """True in the owner's nudge hour (9 pm unless the setting says otherwise)."""
+        settings = await self.settings()
+        try:
+            hour = int(settings.get("nudge_hour") or 21)
+        except ValueError:
+            hour = 21
+        return (await self.local_now()).hour == hour
+
+    async def evening_note(self) -> Reply:
+        today = await self.today()
+        targets = await self.targets()
+        line = await self._day_line(today)
+        data = line["data"]
+        if not data["entries"]:
+            return Reply("Nothing logged today. Say what you ate and it's done.", data)
+        text = line["text"]
+        protein = data["protein_g"] or 0
+        if targets.protein_low and protein < targets.protein_low:
+            text += f" Protein is {round(targets.protein_low - protein)} g short."
+        message = (await self.friend_message()).data["message"]
+        return Reply(f"{text} For your friend: {message}", {**data, "friend_message": message})
+
     # --- the food list ----------------------------------------------------------
 
     async def find_food(self, query: str, grams: float | None = None, count: float | None = None, ml: float | None = None) -> Reply:

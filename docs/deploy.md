@@ -57,6 +57,21 @@ Open `https://calorie-tracker.<your-subdomain>.workers.dev/#token=<token>` once 
 device. The page keeps the token and drops it from the address bar. On a phone, "Add to
 Home Screen" makes it an app.
 
+## The evening nudge (optional)
+
+Every hour the Worker checks whether it is 9 pm where you are (the time zone setting, so it
+follows you when travelling) and, if a [ntfy](https://ntfy.sh) topic is set, pushes the day's
+total, any protein gap and the end-of-day message to your phone. It is off until you set one.
+ntfy.sh topics are public to anyone who knows the name, so use a long random one:
+
+```sh
+python -c "import secrets; print('calories-' + secrets.token_hex(12))"
+npx wrangler@4 secret put NTFY_TOPIC        # paste it
+```
+
+Subscribe to the same topic in the ntfy app. To see what tonight's push would say:
+`GET /api/nudge` with the token. A different hour: the setting `nudge_hour` (0 to 23).
+
 ## Changing things later
 
 - Code: `npx wrangler@4 deploy`.
