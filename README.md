@@ -1,39 +1,85 @@
 # Calorie tracker
 
-A food, weight and training log that you talk to.
+A food, weight and training log you talk to.
 
 Looking calories up and typing them into an app is the part that makes people stop
-tracking. Saying "three dates and 150 g of Greek yoghurt" out loud is not. This project
-keeps the talking and gives it somewhere permanent to write: a connector that a voice chat
-calls to log food, look up your own labels, and read back what is left for the day.
+tracking. Saying "three dates and 150 grams of the Greek yoghurt" out loud is not. So
+this keeps the talking, in a voice chat on the phone, and gives the chat somewhere
+permanent to write: an [MCP](https://modelcontextprotocol.io) connector that logs food,
+works calories out from your own labels, and answers with the running total and what is
+left for the day.
 
-## What is here so far
+```
+"Log three dates and 150 grams of the Liberté yoghurt."
 
-- **An importer** for the Markdown log a chat exports (`python cli.py import`). It reads the
-  days, entries, label table, estimates, weigh-ins, workouts and notes into SQLite, and checks
-  the log on the way in:
-  - every day's items add up to its total, and the summary table agrees with the detail
-  - every weekday matches its date
-  - entries that came in under their own label or estimate (a log that rounds estimates up
-    should never be under the label)
-- **One schema** (`src/calories/schema.sql`) for the local SQLite file and the Cloudflare D1
-  database the connector uses.
+  Logged Sukkary dates, 3: 120 (label); Liberté 0% Greek yoghurt, 150 g: 95 (label),
+  14 g protein. Today: 1,215 of 2,000, 785 left. Protein 74 g of 110 to 140.
+```
 
-Each entry keeps two numbers: what was logged (estimates rounded up, which is what the daily
-total uses) and the likely figure when the log gives one. The gap between them is how much the
-round-up rule adds.
+## How it works
+
+```mermaid
+flowchart LR
+  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(17 tools)" --> worker
+  dash["Dashboard (phone or laptop)"] -- "/api, Bearer token" --> worker
+  subgraph cf["Cloudflare, free plan"]
+    worker["Python Worker<br/>src/worker.py"] --> d1[("D1 (SQLite)")]
+  end
+  laptop["Laptop: python cli.py"] -- "import an exported log<br/>→ seed SQL" --> d1
+```
+
+- **The connector** (`src/calories/mcp.py`, `tools.py`) speaks MCP over Streamable HTTP
+  without a session: every request is one JSON-RPC message and one JSON answer, so a
+  stateless Worker serves it. It is written from the spec with the standard library.
+- **The service** (`service.py`, `analytics.py`) does the arithmetic the model shouldn't:
+  label maths (grams, counts, millilitres, pieces), rounding estimates up, raising a spoken
+  number that comes in under its label, bones weighed on the plate, weekly limits ("two
+  cans of albacore a week"), day totals with a likely range, the weight trend, the weekly
+  review and real maintenance from your own intake and weight.
+- **One codebase, two stores.** The same Python runs on the laptop on SQLite and in the
+  Worker on D1, behind a three-method `Store` interface.
+- **The dashboard** (`web/`) is one page with no libraries: today against the target, the
+  weigh-ins and their 7-day average with notes that explain a jump (starting creatine, the
+  first gym day, a salty meal), four weeks of calories with the likely range on each bar, the
+  weekly review, where the calories went, and the food list.
+- **The importer** (`parse.py`, `importer.py`, `checks.py`) reads the Markdown log a chat
+  exports, checks it (every day adds up, the summary agrees with the detail, weekdays match
+  dates, no entry under its own label) and turns it into rows.
+
+## What you can say
+
+| You say | What happens |
+| --- | --- |
+| "Two eggs and a slice of toast" | `log_food`, estimated and rounded up, with the running total |
+| "52 grams of sukkary dates" | the label in your food list does the maths: 170 |
+| "290 grams of chicken thighs, the bones were 51" | logs the 239 g of meat |
+| "The label says 230 calories per 40 grams, 5 of protein" | `save_food`: next time it's one sentence |
+| "Log my usual breakfast" | every item of a saved meal at once |
+| "Actually that was four dates, not three" | `fix_entry` on the last item, from the label again |
+| "What can I still eat? I'm short on protein" | portions of your own foods that fit, most protein per calorie first |
+| "168.6 this morning" | `log_weight`, with the 7-day average against last week |
+| "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
+| "The message for my friend" | the end-of-day totals in your exact format |
+
+The full list, and what is left to the model versus the server, is in [docs/voice.md](docs/voice.md).
 
 ## Running it
 
-Python 3.11 or newer, no packages to install.
+Python 3.11 or newer. No packages.
 
 ```sh
-python cli.py import data/calorie-log.md --snapshot   # read a log, keep a dated copy
-python cli.py seed-sql --schema                      # the same import as SQL, for D1
-python -m unittest discover -s tests -t .            # the tests
+python -m unittest discover -s tests -t .            # 103 tests
+python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
+python cli.py serve                                  # the connector and the dashboard on localhost
+python cli.py stdio                                  # the connector for a local MCP client
 ```
+
+Deploying your own (a D1 database, a secret, `wrangler deploy`, adding the connector) is
+[docs/deploy.md](docs/deploy.md). How it is put together, and why, is in
+[docs/architecture.md](docs/architecture.md) and [docs/decisions.md](docs/decisions.md).
 
 ## Privacy
 
 The log is health data. `data/` is ignored by git, the tests run on a made-up log
-(`tests/fixtures/sample-log.md`), and nothing real is ever committed, private repo or not.
+(`tests/fixtures/sample-log.md`), and nothing real is ever committed. The connector and the
+API need a 256-bit token; without one configured, the Worker answers nothing but `/health`.
