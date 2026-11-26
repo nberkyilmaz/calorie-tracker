@@ -1,0 +1,814 @@
+"""What the connector and the dashboard can do. Every method returns a `Reply`: a short
+text meant to be read aloud, and the same answer as data.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable
+
+from . import analytics
+from .analytics import DayTotal, Targets
+from .checks import expected_for
+from .clock import local_now, parse_day, week_start, zone_name
+from .foods import Food, match_food, words
+from .parse import Entry, quantities
+from .store import Store, one
+from .text import split_top_level
+
+ROUND_TO = 5  # logged calories are rounded up to a multiple of this
+UNDER_LABEL = 0.95  # a spoken number this far under the label gives way to the label
+
+
+@dataclass
+class Reply:
+    text: str
+    data: dict[str, Any] = field(default_factory=dict)
+    error: bool = False
+
+
+def round_up(value: float) -> int:
+    return int(math.ceil(value / ROUND_TO - 1e-9) * ROUND_TO)
+
+
+def kcal_text(value: float) -> str:
+    return f"{round(value):,}"
+
+
+def grams_text(value: float | None) -> str:
+    return "?" if value is None else f"{round(value):,}"
+
+
+def day_name(day: date, today: date) -> str:
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return f"{day:%a} {day:%b} {day.day}"
+
+
+def food_from_row(row: dict[str, Any]) -> Food:
+    fields = {
+        k: row.get(k)
+        for k in (
+            "kcal_low", "kcal_high", "amount", "unit", "amount_grams", "pieces", "piece_kcal_low",
+            "piece_kcal_high", "protein_g", "fat_g", "carbs_g", "fibre_g", "notes",
+        )
+    }
+    return Food(row["id"], row["name"], row["basis"], row.get("source_text") or "", salty=bool(row.get("salty")), **fields)
+
+
+class Tracker:
+    def __init__(self, store: Store, now: Callable[[], datetime] | None = None):
+        self.store = store
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._settings: dict[str, str] | None = None
+        self._foods: list[dict[str, Any]] | None = None
+
+    # --- basics --------------------------------------------------------------
+
+    async def settings(self) -> dict[str, str]:
+        if self._settings is None:
+            rows = await self.store.all("SELECT key, value FROM settings")
+            self._settings = {row["key"]: row["value"] for row in rows}
+        return self._settings
+
+    async def targets(self) -> Targets:
+        return analytics.targets_from(await self.settings())
+
+    async def local_now(self) -> datetime:
+        return local_now((await self.targets()).zone, self._now())
+
+    async def today(self) -> date:
+        return (await self.local_now()).date()
+
+    async def day(self, text: str | None) -> date:
+        return parse_day(text, (await self.targets()).zone, self._now())
+
+    async def food_rows(self) -> list[dict[str, Any]]:
+        if self._foods is None:
+            self._foods = await self.store.all("SELECT * FROM foods ORDER BY source = 'import' DESC, id")
+        return self._foods
+
+    async def food_objects(self) -> list[Food]:
+        return [food_from_row(row) for row in await self.food_rows()]
+
+    async def entries_between(self, start: date, end: date) -> list[dict[str, Any]]:
+        return await self.store.all(
+            "SELECT * FROM entries WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date, position, id",
+            (start.isoformat(), end.isoformat()),
+        )
+
+    async def totals_between(self, start: date, end: date) -> dict[date, DayTotal]:
+        entries = await self.entries_between(start, end)
+        days = await self.store.all("SELECT * FROM days WHERE date BETWEEN ? AND ?", (start.isoformat(), end.isoformat()))
+        return analytics.day_totals(entries, days)
+
+    async def morning_points(self) -> list[tuple[date, float]]:
+        rows = await self.store.all("SELECT id, date, lb, kind, deleted_at FROM weigh_ins WHERE deleted_at IS NULL")
+        return analytics.morning_weights(rows)
+
+    # --- logging food ---------------------------------------------------------
+
+    async def log_food(self, items: list[dict[str, Any]], day: str | None = None, time: str | None = None) -> Reply:
+        if not items:
+            return Reply("Nothing to log: give at least one item.", error=True)
+        when = await self.day(day)
+        clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
+        foods = await self.food_objects()
+        row = await one(self.store, "SELECT COALESCE(MAX(position), 0) AS n FROM entries WHERE date = ?", (when.isoformat(),))
+        position = int(row["n"]) if row else 0
+        statements, said, problems, logged = [], [], [], []
+        for item in items:
+            text = str(item.get("food") or "").strip()
+            if not text:
+                problems.append("an item had no food named")
+                continue
+            prepared = self._prepare_entry(text, item, foods)
+            if isinstance(prepared, str):
+                problems.append(prepared)
+                continue
+            position += 1
+            prepared["position"] = position
+            statements.append(self._insert_entry(when, clock, prepared))
+            said.append(prepared["said"])
+            logged.append(prepared)
+        if statements:
+            await self.store.batch(statements)
+        if not logged:
+            return Reply("Nothing logged. " + " ".join(problems), {"problems": problems}, error=True)
+        summary = await self._day_line(when)
+        limits = await self._limit_line(when, logged)
+        parts = ["Logged " + "; ".join(said) + "."]
+        if problems:
+            parts.append("Not logged: " + "; ".join(problems) + ".")
+        parts.append(summary["text"])
+        if limits:
+            parts.append(limits)
+        return Reply(
+            " ".join(parts),
+            {
+                "date": when.isoformat(),
+                "logged": [{k: v for k, v in e.items() if k != "said"} for e in logged],
+                "problems": problems,
+                "day": summary["data"],
+            },
+        )
+
+    def _prepare_entry(self, text: str, item: dict[str, Any], foods: list[Food]) -> dict[str, Any] | str:
+        grams, ml_low, ml_high, count = quantities(text)
+        if item.get("grams") is not None:
+            grams = float(item["grams"])
+        if item.get("count") is not None:
+            count = float(item["count"])
+        if item.get("ml") is not None:
+            ml_low = ml_high = float(item["ml"])
+        name = split_top_level(text)[0]
+        food = match_food(name, text, foods)
+        expected = None
+        if food:
+            probe = Entry(date.today(), 0, text, name, 0, grams=grams, ml_low=ml_low, ml_high=ml_high, count=count)
+            expected = expected_for(probe, food)
+        given = item.get("kcal")
+        source = None
+        if given is None:
+            if expected is None:
+                if food:
+                    return f"{text}: {food.name} is in the food list but needs grams or a count; or estimate the calories"
+                return f"{text}: not in the food list, so estimate the calories (round up) and log it again"
+            kcal = round_up(expected[1])
+            source = "label" if food.basis == "label" else "your estimate"
+        else:
+            kcal = round_up(float(given))
+            if expected and kcal < expected[1] * UNDER_LABEL:
+                kcal = round_up(expected[1])
+                source = "raised to the label" if food.basis == "label" else "raised to your estimate"
+        likely_low = likely_high = None
+        if item.get("likely_kcal") is not None:
+            likely_low = likely_high = int(round(float(item["likely_kcal"])))
+        elif expected and source:
+            likely_low, likely_high = int(round(expected[0])), int(round(expected[1]))
+            if likely_low == kcal and likely_high == kcal:
+                likely_low = likely_high = None
+        macros = {}
+        for macro in ("protein_g", "fat_g", "carbs_g", "fibre_g"):
+            if item.get(macro) is not None:
+                macros[macro] = float(item[macro])
+            elif food and expected and getattr(food, macro) is not None and food.kcal_high:
+                macros[macro] = round(getattr(food, macro) * expected[1] / food.kcal_high, 1)
+        said = f"{text}: {kcal_text(kcal)}"
+        if source:
+            said += f" ({source})"
+        if macros.get("protein_g"):
+            said += f", {round(macros['protein_g'])} g protein"
+        return {
+            "name": name,
+            "text": text,
+            "kcal": kcal,
+            "kcal_likely_low": likely_low,
+            "kcal_likely_high": likely_high,
+            "grams": grams,
+            "ml_low": ml_low,
+            "ml_high": ml_high,
+            "count": count,
+            "food_id": food.id if food else None,
+            "food": food.name if food else None,
+            "place": item.get("place"),
+            "note": item.get("note"),
+            **{m: macros.get(m) for m in ("protein_g", "fat_g", "carbs_g", "fibre_g")},
+            "said": said,
+        }
+
+    @staticmethod
+    def _insert_entry(when: date, clock: str | None, e: dict[str, Any]):
+        return (
+            "INSERT INTO entries (date, time, position, name, text, kcal, kcal_likely_low, kcal_likely_high, "
+            "protein_g, fat_g, carbs_g, fibre_g, grams, ml_low, ml_high, count, food_id, place, note, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'voice')",
+            (
+                when.isoformat(), clock, e["position"], e["name"], e["text"], e["kcal"], e["kcal_likely_low"],
+                e["kcal_likely_high"], e["protein_g"], e["fat_g"], e["carbs_g"], e["fibre_g"], e["grams"],
+                e["ml_low"], e["ml_high"], e["count"], e["food_id"], e["place"], e["note"],
+            ),
+        )
+
+    async def _day_line(self, when: date) -> dict[str, Any]:
+        targets = await self.targets()
+        total = (await self.totals_between(when, when)).get(when, DayTotal(when))
+        today = await self.today()
+        left = targets.kcal - total.kcal
+        text = f"{day_name(when, today)}: {kcal_text(total.kcal)} of {kcal_text(targets.kcal)}, "
+        text += f"{kcal_text(left)} left." if left >= 0 else f"{kcal_text(-left)} over."
+        if total.protein_g is not None:
+            text += f" Protein {round(total.protein_g)} g"
+            if targets.protein_low:
+                text += f" of {round(targets.protein_low)}"
+                if targets.protein_high and targets.protein_high != targets.protein_low:
+                    text += f" to {round(targets.protein_high)}"
+            text += "."
+        return {
+            "text": text,
+            "data": {
+                "date": when.isoformat(),
+                "kcal": total.kcal,
+                "target": targets.kcal,
+                "left": left,
+                "likely_low": total.likely_low,
+                "likely_high": total.likely_high,
+                "protein_g": total.protein_g,
+                "fat_g": total.fat_g,
+                "carbs_g": total.carbs_g,
+                "fibre_g": total.fibre_g,
+                "entries": total.entries,
+            },
+        }
+
+    async def _limit_line(self, when: date, logged: list[dict[str, Any]]) -> str:
+        targets = await self.targets()
+        if not targets.limits:
+            return ""
+        touched = [
+            limit for limit in targets.limits
+            if any(limit["word"].lower().rstrip("s") in e["text"].lower() for e in logged)
+        ]
+        if not touched:
+            return ""
+        start = week_start(when)
+        entries = await self.entries_between(start, start + timedelta(days=6))
+        lines = []
+        for limit, used in analytics.limit_use(touched, entries):
+            line = f"That is {used:g} of {limit['max']} {limit['unit']} of {limit['word']} this week"
+            line += ", over the limit." if used > limit["max"] else "."
+            lines.append(line)
+        return " ".join(lines)
+
+    # --- reading the day --------------------------------------------------------
+
+    async def day_summary(self, day: str | None = None, detail: bool = False) -> Reply:
+        when = await self.day(day)
+        line = await self._day_line(when)
+        entries = await self.entries_between(when, when)
+        workouts = await self.store.all("SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL", (when.isoformat(),))
+        weights = await self.store.all("SELECT * FROM weigh_ins WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),))
+        parts = [line["text"]]
+        data = line["data"]
+        if data["fat_g"] is not None or data["fibre_g"] is not None:
+            parts.append(
+                f"Fat {grams_text(data['fat_g'])} g, carbs {grams_text(data['carbs_g'])} g, fibre {grams_text(data['fibre_g'])} g."
+            )
+        if data["likely_low"] != data["kcal"] or data["likely_high"] != data["kcal"]:
+            parts.append(f"Likely {kcal_text(data['likely_low'])} to {kcal_text(data['likely_high'])}.")
+        if weights:
+            parts.append("Weighed " + ", ".join(f"{w['lb']:g} lb ({w['kind']})" for w in weights) + ".")
+        if workouts:
+            parts.append("Exercise: " + "; ".join(w["summary"] for w in workouts) + " (not eaten back).")
+        if detail and entries:
+            parts.append("Items: " + "; ".join(f"[#{e['id']}] {e['text']}: {e['kcal']}" for e in entries) + ".")
+        elif entries:
+            parts.append(f"{len(entries)} items.")
+        else:
+            parts.append("Nothing logged yet.")
+        data["items"] = [
+            {k: e.get(k) for k in ("id", "time", "text", "kcal", "kcal_likely_low", "kcal_likely_high", "protein_g", "source")}
+            for e in entries
+        ]
+        data["workouts"] = [w["summary"] for w in workouts]
+        data["weigh_ins"] = [{"lb": w["lb"], "kind": w["kind"]} for w in weights]
+        return Reply(" ".join(parts), data)
+
+    async def friend_message(self, day: str | None = None) -> Reply:
+        when = await self.day(day)
+        targets = await self.targets()
+        total = (await self.totals_between(when, when)).get(when, DayTotal(when))
+        values = [kcal_text(total.kcal), grams_text(total.protein_g), grams_text(total.fat_g), grams_text(total.carbs_g), grams_text(total.fibre_g)]
+        message = targets.friend_format
+        for value in values:
+            message = message.replace("X", value, 1)
+        entries = await self.entries_between(when, when)
+        foods = [e["text"] for e in entries]
+        text = message
+        if foods:
+            text += " Eaten: " + "; ".join(foods) + "."
+        return Reply(text, {"message": message, "foods": foods, "date": when.isoformat()})
+
+    # --- the food list ----------------------------------------------------------
+
+    async def find_food(self, query: str, grams: float | None = None, count: float | None = None, ml: float | None = None) -> Reply:
+        foods = await self.food_objects()
+        wanted = set(words(query))
+        scored = []
+        for food in foods:
+            have = set(words(food.name))
+            overlap = len(wanted & have)
+            if overlap:
+                scored.append((overlap / len(wanted | have) + (0.001 if food.basis == "label" else 0), food))
+        best = match_food(split_top_level(query)[0], query, foods)
+        ranked = [food for _, food in sorted(scored, key=lambda pair: -pair[0])]
+        if best:
+            ranked = [best] + [f for f in ranked if f.id != best.id]
+        if not ranked:
+            return Reply(
+                f"{query} is not in the food list. Estimate it (round up), and if there is a label, save it with save_food.",
+                {"found": []},
+            )
+        lines, found = [], []
+        for food in ranked[:3]:
+            line = describe_food(food)
+            amount = None
+            if grams is not None or count is not None or ml is not None:
+                probe = Entry(date.today(), 0, query, query, 0, grams=grams, ml_low=ml, ml_high=ml, count=count)
+                expected = expected_for(probe, food)
+                if expected:
+                    amount = round_up(expected[1])
+                    asked = f"{grams:g} g" if grams is not None else f"{ml:g} ml" if ml is not None else f"{count:g}"
+                    line += f" {asked} comes to {kcal_text(amount)}"
+                    if food.protein_g is not None and food.kcal_high:
+                        line += f", {round(food.protein_g * expected[1] / food.kcal_high)} g protein"
+                    line += "."
+            lines.append(line)
+            found.append({"id": food.id, "name": food.name, "basis": food.basis, "kcal_for_amount": amount})
+        return Reply(" ".join(lines), {"found": found})
+
+    async def save_food(
+        self,
+        name: str,
+        kcal: float,
+        amount: float,
+        unit: str,
+        protein_g: float | None = None,
+        fat_g: float | None = None,
+        carbs_g: float | None = None,
+        fibre_g: float | None = None,
+        basis: str = "label",
+        pieces_in_amount: float | None = None,
+        grams_in_amount: float | None = None,
+        notes: str | None = None,
+        place: str | None = None,
+    ) -> Reply:
+        unit = {"gram": "g", "grams": "g", "millilitre": "ml", "milliliter": "ml", "pieces": "piece"}.get(unit, unit)
+        if unit not in ("g", "ml", "piece"):
+            return Reply("unit must be g, ml or piece", error=True)
+        if basis not in ("label", "estimate"):
+            basis = "label"
+        amount_grams = amount if unit == "g" else grams_in_amount
+        pieces = amount if unit == "piece" else pieces_in_amount
+        piece_kcal = kcal / pieces if pieces else None
+        salty = 1 if notes and "salty" in notes.lower() else 0
+        await self.store.run(
+            "INSERT INTO foods (name, basis, kcal_low, kcal_high, amount, unit, amount_grams, pieces, piece_kcal_low, "
+            "piece_kcal_high, protein_g, fat_g, carbs_g, fibre_g, salty, place, notes, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'voice') "
+            "ON CONFLICT (source, name) DO UPDATE SET basis = excluded.basis, kcal_low = excluded.kcal_low, "
+            "kcal_high = excluded.kcal_high, amount = excluded.amount, unit = excluded.unit, "
+            "amount_grams = excluded.amount_grams, pieces = excluded.pieces, piece_kcal_low = excluded.piece_kcal_low, "
+            "piece_kcal_high = excluded.piece_kcal_high, protein_g = excluded.protein_g, fat_g = excluded.fat_g, "
+            "carbs_g = excluded.carbs_g, fibre_g = excluded.fibre_g, salty = excluded.salty, place = excluded.place, "
+            "notes = excluded.notes",
+            (
+                name.strip(), basis, kcal, kcal, amount, unit, amount_grams, pieces, piece_kcal, piece_kcal,
+                protein_g, fat_g, carbs_g, fibre_g, salty, place, notes,
+            ),
+        )
+        self._foods = None
+        food = Food(0, name.strip(), basis, "", kcal_low=kcal, kcal_high=kcal, amount=amount, unit=unit,
+                    amount_grams=amount_grams, pieces=pieces, piece_kcal_low=piece_kcal, piece_kcal_high=piece_kcal,
+                    protein_g=protein_g)
+        return Reply("Saved. " + describe_food(food), {"name": name.strip()})
+
+    # --- weight, exercise, events -----------------------------------------------
+
+    async def log_weight(self, weight: float, unit: str = "lb", kind: str = "morning", day: str | None = None,
+                         time: str | None = None, note: str | None = None) -> Reply:
+        lb = float(weight) * analytics.LB_PER_KG if unit.lower().startswith("kg") else float(weight)
+        if not 60 <= lb <= 700:
+            return Reply(f"{weight} {unit} doesn't look like a body weight; nothing logged.", error=True)
+        kind = kind if kind in ("morning", "daytime", "other") else "morning"
+        when = await self.day(day)
+        clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
+        new_id = await self.store.run(
+            "INSERT INTO weigh_ins (date, time, lb, kind, note, source) VALUES (?, ?, ?, ?, ?, 'voice')",
+            (when.isoformat(), clock, round(lb, 1), kind, note),
+        )
+        points = await self.morning_points()
+        text = f"Logged {lb:.1f} lb ({lb / analytics.LB_PER_KG:.1f} kg), {kind}."
+        if kind != "morning":
+            text += " Only morning weigh-ins count toward the trend."
+        week = analytics.average_between(points, when - timedelta(days=6), when)
+        before = analytics.average_between(points, when - timedelta(days=13), when - timedelta(days=7))
+        if week[0] is not None and week[1] >= 2:
+            text += f" 7-day average {week[0]:.1f} over {week[1]} mornings"
+            if before[0] is not None:
+                change = week[0] - before[0]
+                text += f", {'down' if change < 0 else 'up'} {abs(change):.1f} from the week before"
+            text += "."
+        text += " Judge it by the weekly average, not one morning."
+        return Reply(text, {"id": new_id, "lb": round(lb, 1), "kind": kind, "date": when.isoformat()})
+
+    async def log_workout(self, summary: str, kcal_estimate: int | None = None, details: str | None = None,
+                          day: str | None = None) -> Reply:
+        when = await self.day(day)
+        new_id = await self.store.run(
+            "INSERT INTO workouts (date, summary, kcal_estimate, details, source) VALUES (?, ?, ?, ?, 'voice')",
+            (when.isoformat(), summary.strip(), kcal_estimate, details),
+        )
+        text = f"Logged {summary.strip()}"
+        if kcal_estimate:
+            text += f", about {kcal_estimate} kcal"
+        text += ". Not eaten back: the food target stays the same."
+        return Reply(text, {"id": new_id, "date": when.isoformat()})
+
+    async def log_event(self, text: str, day: str | None = None) -> Reply:
+        when = await self.day(day)
+        new_id = await self.store.run(
+            "INSERT INTO events (date, text, section, source) VALUES (?, ?, 'voice', 'voice')", (when.isoformat(), text.strip())
+        )
+        return Reply(f"Noted for {when:%b} {when.day}: {text.strip()}. It will show on the weight chart.", {"id": new_id})
+
+    # --- fixing mistakes -----------------------------------------------------------
+
+    async def _entry(self, entry_id: Any) -> dict[str, Any] | None:
+        if str(entry_id).lower() in ("last", "latest", "previous"):
+            return await one(self.store, "SELECT * FROM entries WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1")
+        try:
+            number = int(str(entry_id).lstrip("#"))
+        except ValueError:
+            return None
+        return await one(self.store, "SELECT * FROM entries WHERE id = ? AND deleted_at IS NULL", (number,))
+
+    async def remove_entry(self, entry_id: Any) -> Reply:
+        entry = await self._entry(entry_id)
+        if not entry:
+            return Reply(f"No entry {entry_id}. Ask for the day's items with detail to see the numbers.", error=True)
+        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        await self.store.run("UPDATE entries SET deleted_at = ? WHERE id = ?", (stamp, entry["id"]))
+        line = await self._day_line(date.fromisoformat(entry["date"]))
+        return Reply(f"Removed {entry['text']} ({entry['kcal']}). {line['text']}", {"id": entry["id"], "day": line["data"]})
+
+    async def fix_entry(self, entry_id: Any, food: str | None = None, kcal: float | None = None, grams: float | None = None,
+                        count: float | None = None, likely_kcal: float | None = None, protein_g: float | None = None,
+                        fat_g: float | None = None, carbs_g: float | None = None, fibre_g: float | None = None,
+                        day: str | None = None) -> Reply:
+        entry = await self._entry(entry_id)
+        if not entry:
+            return Reply(f"No entry {entry_id}. Ask for the day's items with detail to see the numbers.", error=True)
+        item = {
+            "food": food or entry["text"],
+            "kcal": kcal if kcal is not None else (None if (grams is not None or count is not None or food) else entry["kcal"]),
+            "grams": grams,
+            "count": count,
+            "likely_kcal": likely_kcal,
+            "protein_g": protein_g if protein_g is not None else entry.get("protein_g"),
+            "fat_g": fat_g if fat_g is not None else entry.get("fat_g"),
+            "carbs_g": carbs_g if carbs_g is not None else entry.get("carbs_g"),
+            "fibre_g": fibre_g if fibre_g is not None else entry.get("fibre_g"),
+            "place": entry.get("place"),
+            "note": entry.get("note"),
+        }
+        prepared = self._prepare_entry(item["food"], item, await self.food_objects())
+        if isinstance(prepared, str):
+            return Reply("Not changed: " + prepared, error=True)
+        when = (await self.day(day)) if day else date.fromisoformat(entry["date"])
+        await self.store.run(
+            "UPDATE entries SET date = ?, name = ?, text = ?, kcal = ?, kcal_likely_low = ?, kcal_likely_high = ?, "
+            "protein_g = ?, fat_g = ?, carbs_g = ?, fibre_g = ?, grams = ?, ml_low = ?, ml_high = ?, count = ?, "
+            "food_id = ? WHERE id = ?",
+            (
+                when.isoformat(), prepared["name"], prepared["text"], prepared["kcal"], prepared["kcal_likely_low"],
+                prepared["kcal_likely_high"], prepared["protein_g"], prepared["fat_g"], prepared["carbs_g"],
+                prepared["fibre_g"], prepared["grams"], prepared["ml_low"], prepared["ml_high"], prepared["count"],
+                prepared["food_id"], entry["id"],
+            ),
+        )
+        line = await self._day_line(when)
+        return Reply(f"Changed to {prepared['said']}. {line['text']}", {"id": entry["id"], "day": line["data"]})
+
+    # --- looking back ------------------------------------------------------------------
+
+    async def weekly_review(self, day: str | None = None) -> Reply:
+        today = await self.today()
+        when = await self.day(day)
+        start = week_start(when)
+        targets = await self.targets()
+        totals = await self.totals_between(start - timedelta(days=21), start + timedelta(days=6))
+        points = await self.morning_points()
+        workouts = await self.store.all("SELECT * FROM workouts WHERE date BETWEEN ? AND ? AND deleted_at IS NULL",
+                                        (start.isoformat(), (start + timedelta(days=6)).isoformat()))
+        events = await self.store.all("SELECT * FROM events WHERE date BETWEEN ? AND ? AND deleted_at IS NULL",
+                                      (start.isoformat(), (start + timedelta(days=6)).isoformat()))
+        week = analytics.week_review(when, today, totals, points, workouts, events, targets)
+        return Reply(speak_week(week, targets), week_data(week))
+
+    async def progress(self) -> Reply:
+        today = await self.today()
+        targets = await self.targets()
+        points = await self.morning_points()
+        totals = await self.totals_between(today - timedelta(days=60), today - timedelta(days=1))
+        trend = analytics.ema_trend(points)
+        rolling = analytics.rolling_average(points)
+        slope = analytics.slope_lb_per_week(points, today)
+        burn = analytics.maintenance(totals, points, today - timedelta(days=1))
+        parts = []
+        if not points:
+            parts.append("No morning weigh-ins yet.")
+        else:
+            parts.append(f"Last morning weigh-in {points[-1][1]:.1f} lb on {points[-1][0]:%b} {points[-1][0].day}.")
+            parts.append(f"7-day average {rolling[-1][1]:.1f}, smoothed trend {trend[-1][1]:.1f}.")
+        if slope is not None:
+            parts.append(f"Changing {abs(slope):.1f} lb a week {'down' if slope < 0 else 'up'}.")
+        else:
+            parts.append("Too few weigh-ins yet for a rate: it needs 5 mornings across a week.")
+        goal = analytics.goal_date(trend[-1][1] if trend else None, targets.goal_kg, slope, today)
+        if targets.goal_kg:
+            goal_lb = targets.goal_kg * analytics.LB_PER_KG
+            parts.append(f"Goal {targets.goal_kg:g} kg ({goal_lb:.0f} lb)" + (f", around {goal:%b} {goal.day}, {goal.year} at this rate." if goal else "."))
+        if burn.ready:
+            parts.append(
+                f"Maintenance from your own data: about {round(burn.likely or 0, -1):,.0f} kcal "
+                f"(from the logged numbers {round(burn.logged or 0, -1):,.0f})."
+            )
+        else:
+            parts.append(f"Real maintenance: not yet, {burn.reason}.")
+        data = {
+            "points": [(d.isoformat(), lb) for d, lb in points],
+            "trend": [(d.isoformat(), round(lb, 2)) for d, lb in trend],
+            "rolling": [(d.isoformat(), round(lb, 2)) for d, lb in rolling],
+            "slope_lb_week": slope,
+            "goal_date": goal.isoformat() if goal else None,
+            "maintenance": burn.__dict__,
+        }
+        return Reply(" ".join(parts), data)
+
+    async def what_fits(self, kcal_left: float | None = None, protein_short: float | None = None) -> Reply:
+        today = await self.today()
+        targets = await self.targets()
+        total = (await self.totals_between(today, today)).get(today, DayTotal(today))
+        left = kcal_left if kcal_left is not None else targets.kcal - total.kcal
+        if protein_short is None:
+            protein_short = max(0.0, (targets.protein_low or 0) - (total.protein_g or 0))
+        if left <= 0:
+            return Reply(f"Nothing left today: {kcal_text(-left)} over the target already.", {"left": left})
+        start = week_start(today)
+        used = analytics.limit_use(targets.limits, await self.entries_between(start, start + timedelta(days=6)))
+        skip = [limit["word"] for limit, amount in used if amount >= limit["max"]]
+        picks = analytics.what_fits(await self.food_rows(), left, protein_short, skip)[:4]
+        if not picks:
+            return Reply(f"{kcal_text(left)} left, and nothing in the food list fits in that.", {"left": left})
+        head = f"{kcal_text(left)} left"
+        if protein_short > 0:
+            head += f", protein {round(protein_short)} g short"
+        options = [
+            f"{p.amount_text} of {p.food['name']} ({kcal_text(p.kcal)}" + (f", {round(p.protein_g)} g protein)" if p.protein_g else ")")
+            for p in picks
+        ]
+        return Reply(
+            head + ". From your list: " + "; ".join(options) + ".",
+            {"left": left, "protein_short": protein_short, "options": [
+                {"food": p.food["name"], "amount": p.amount_text, "kcal": round(p.kcal), "protein_g": p.protein_g} for p in picks
+            ]},
+        )
+
+    # --- settings and context ------------------------------------------------------------
+
+    async def set_targets(self, target_kcal: int | None = None, protein_low: float | None = None,
+                          protein_high: float | None = None, goal_kg: float | None = None,
+                          timezone_name: str | None = None) -> Reply:
+        changes: dict[str, str] = {}
+        if target_kcal is not None:
+            changes["target_kcal"] = str(int(target_kcal))
+        if protein_low is not None:
+            high = protein_high if protein_high is not None else protein_low
+            changes["protein_target_g"] = f"{protein_low:g}-{high:g}"
+        if goal_kg is not None:
+            changes["goal_kg"] = f"{goal_kg:g}"
+        if timezone_name:
+            changes["timezone"] = zone_name(timezone_name)
+        if not changes:
+            return Reply("Nothing to change.", error=True)
+        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        await self.store.batch([
+            (
+                "INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'owner', ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value, source = 'owner', updated_at = excluded.updated_at",
+                (key, value, stamp),
+            )
+            for key, value in changes.items()
+        ])
+        self._settings = None
+        return Reply("Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items()) + ".", changes)
+
+    async def about(self) -> Reply:
+        rules = await self.store.all("SELECT text FROM rules ORDER BY id")
+        profile = await self.store.all("SELECT key, value FROM profile ORDER BY id")
+        targets = await self.targets()
+        lines = [f"Target {targets.kcal:,} kcal a day."]
+        if targets.protein_low:
+            lines.append(f"Protein {targets.protein_low:g} to {targets.protein_high or targets.protein_low:g} g.")
+        if targets.goal_kg:
+            lines.append(f"Goal weight {targets.goal_kg:g} kg.")
+        lines.append(f"Time zone {targets.zone}.")
+        if rules:
+            lines.append("Rules: " + " ".join(r["text"] for r in rules))
+        if profile:
+            lines.append("Profile: " + " ".join(f"{p['key']}: {p['value']}." if p["key"] else p["value"] + "." for p in profile))
+        return Reply(" ".join(lines), {"rules": [r["text"] for r in rules], "profile": profile, "targets": targets.__dict__})
+
+    async def instructions(self) -> str:
+        targets = await self.targets()
+        rules = await self.store.all("SELECT text FROM rules ORDER BY id")
+        text = (
+            "This connector is the owner's food, weight and training log. It is used mostly by voice, so keep "
+            "answers short and speakable. Log every food the owner mentions with log_food, one item per food, as "
+            "they said it. If they give grams or a count of something in their food list, leave kcal out and the "
+            "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
+            "After logging, tell them the running total and what is left (log_food returns it). Exercise is noted "
+            "with log_workout and never eaten back. Morning weigh-ins go in with log_weight; judge progress by the "
+            f"weekly average. The daily target is {targets.kcal:,} kcal."
+        )
+        if rules:
+            text += " The owner's own rules: " + " ".join(r["text"] for r in rules)
+        return text
+
+    # --- the dashboard ----------------------------------------------------------------------
+
+    async def overview(self, days: int = 60) -> dict[str, Any]:
+        today = await self.today()
+        start = today - timedelta(days=days - 1)
+        targets = await self.targets()
+        totals = await self.totals_between(start, today)
+        entries = await self.entries_between(start, today)
+        points = await self.morning_points()
+        events = await self.store.all("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
+        workouts = await self.store.all("SELECT date, summary FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
+        foods = await self.food_rows()
+        names = {f["id"]: f["name"] for f in foods}
+        salty_ids = {f["id"] for f in foods if f.get("salty")}
+        salty_days = sorted({e["date"] for e in entries if e.get("food_id") in salty_ids})
+        checks = await self.store.all("SELECT check_name, level, message, item FROM checks ORDER BY id")
+        week = analytics.week_review(today, today, totals, points, [w for w in workouts], events, targets)
+        last_week = analytics.week_review(today - timedelta(days=7), today, totals, points, workouts, events, targets)
+        progress = await self.progress()
+        return {
+            "today": today.isoformat(),
+            "targets": {k: v for k, v in targets.__dict__.items()},
+            "days": [
+                {
+                    "date": d.isoformat(), "kcal": t.kcal, "likely_low": t.likely_low, "likely_high": t.likely_high,
+                    "protein_g": t.protein_g, "fat_g": t.fat_g, "carbs_g": t.carbs_g, "fibre_g": t.fibre_g,
+                    "entries": t.entries,
+                }
+                for d, t in sorted(totals.items())
+            ],
+            "weights": progress.data,
+            "progress_text": progress.text,
+            "events": events,
+            "salty_days": salty_days,
+            "workouts": workouts,
+            "sources": [{"name": n, "kcal": k, "days": c} for n, k, c in analytics.calorie_sources(entries, names)[:10]],
+            "week": {"text": speak_week(week, targets), **week_data(week)},
+            "last_week": {"text": speak_week(last_week, targets), **week_data(last_week)},
+            "today_items": [
+                {k: e.get(k) for k in ("id", "time", "text", "kcal", "protein_g", "source")}
+                for e in entries if e["date"] == today.isoformat()
+            ],
+            "foods": [
+                {"id": f["id"], "name": f["name"], "basis": f["basis"], "text": describe_food(food_from_row(f))}
+                for f in foods
+            ],
+            "checks": checks,
+        }
+
+
+# --- speech -------------------------------------------------------------------
+
+
+def describe_food(food: Food) -> str:
+    kind = "label" if food.basis == "label" else "estimate"
+    if food.kcal_high is not None and food.amount:
+        unit = {"g": " g", "ml": " ml"}.get(food.unit or "", "")
+        amount = f"{food.amount:g}{unit}" if unit else (f"{food.amount:g} pieces" if food.amount != 1 else "1 piece")
+        kcal = kcal_text(food.kcal_high) if food.kcal_low == food.kcal_high else f"{kcal_text(food.kcal_low)} to {kcal_text(food.kcal_high)}"
+        text = f"{food.name} ({kind}): {kcal} per {amount}"
+    elif food.piece_kcal_high is not None:
+        low, high = food.piece_kcal_low, food.piece_kcal_high
+        text = f"{food.name} ({kind}): {kcal_text(high) if low == high else f'{kcal_text(low)} to {kcal_text(high)}'} each"
+    else:
+        text = f"{food.name} ({kind}): {food.notes or 'no numbers'}"
+    if food.piece_kcal_high is not None and food.kcal_high is not None and food.unit != "piece":
+        text += f", about {kcal_text(food.piece_kcal_high)} each"
+    if food.protein_g is not None:
+        text += f", {food.protein_g:g} g protein"
+    return text + "."
+
+
+def week_data(week: analytics.Week) -> dict[str, Any]:
+    return {
+        "start": week.start.isoformat(),
+        "end": week.end.isoformat(),
+        "complete": week.complete,
+        "logged_days": week.logged_days,
+        "avg_kcal": week.avg_kcal,
+        "avg_likely": week.avg_likely,
+        "over_target": [d.isoformat() for d in week.over_target],
+        "far_under": [d.isoformat() for d in week.far_under],
+        "protein_hit": week.protein_hit,
+        "protein_days": week.protein_days,
+        "avg_protein": week.avg_protein,
+        "avg_fibre": week.avg_fibre,
+        "avg_weight": week.avg_weight,
+        "weigh_ins": week.weigh_ins,
+        "previous_avg_weight": week.previous_avg_weight,
+        "change": week.change,
+        "stalled": week.stalled,
+        "workouts": [w["summary"] for w in week.workouts],
+        "events": [{"date": e["date"], "text": e["text"]} for e in week.events],
+        "slope_lb_week": week.slope_lb_week,
+        "goal_date": week.goal.isoformat() if week.goal else None,
+    }
+
+
+def speak_week(week: analytics.Week, targets: Targets) -> str:
+    span = f"Week of {week.start:%b} {week.start.day}"
+    if not week.complete:
+        span += f", so far (through {week.end:%a})" if week.end >= week.start else ", nothing finished yet"
+    parts = [span + "."]
+    if week.logged_days:
+        parts.append(
+            f"{week.logged_days} days logged, averaging {kcal_text(week.avg_kcal)}"
+            + (f", likely about {kcal_text(week.avg_likely)}" if week.avg_likely and abs(week.avg_likely - week.avg_kcal) >= 25 else "")
+            + f" against {kcal_text(targets.kcal)}."
+        )
+        if week.over_target:
+            parts.append(f"Over target on {len(week.over_target)}: " + ", ".join(f"{d:%a}" for d in week.over_target) + ".")
+        if week.far_under:
+            parts.append(
+                f"Well under on {len(week.far_under)} ("
+                + ", ".join(f"{d:%a}" for d in week.far_under)
+                + "): eating too little stalls the gym work too."
+            )
+        if week.protein_days:
+            line = f"Protein averaged {round(week.avg_protein)} g"
+            if targets.protein_low:
+                line += f", {week.protein_hit} of {week.protein_days} days at {targets.protein_low:g} g or more"
+            parts.append(line + ".")
+        if week.avg_fibre is not None:
+            parts.append(f"Fibre averaged {round(week.avg_fibre)} g" + (", low." if week.avg_fibre < 25 else "."))
+    else:
+        parts.append("No days logged.")
+    if week.avg_weight is not None:
+        line = f"Weight averaged {week.avg_weight:.1f} lb over {week.weigh_ins} mornings"
+        if week.change is not None:
+            line += f", {'down' if week.change < 0 else 'up'} {abs(week.change):.1f} from the week before"
+        parts.append(line + ".")
+    if week.stalled is True:
+        parts.append("The average hasn't dropped in two weeks: by the rule, trim 100 to 200 kcal.")
+    elif week.stalled is False:
+        parts.append("Lower than two weeks ago, so the target stays.")
+    if week.workouts:
+        parts.append(f"{len(week.workouts)} workouts: " + "; ".join(w["summary"] for w in week.workouts) + ".")
+    if week.events:
+        parts.append("Notes: " + "; ".join(e["text"] for e in week.events) + ".")
+    if week.goal:
+        parts.append(f"At this rate the goal comes around {week.goal:%b} {week.goal.day}.")
+    return " ".join(parts)

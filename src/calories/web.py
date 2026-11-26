@@ -1,0 +1,82 @@
+"""The HTTP routes, shared by the Cloudflare Worker and the local server.
+
+    POST /mcp/<token>     the connector (Streamable HTTP; the token can also come as a Bearer header on /mcp)
+    GET  /api/overview    everything the dashboard draws          (Bearer token)
+    POST /api/tool        run one tool by name, from the dashboard (Bearer token)
+    GET  /health          is it up
+
+Without a token configured, nothing but /health answers.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from . import tools
+from .mcp import handle_post
+from .service import Tracker
+from .store import Store
+
+JSON_HEADERS = {"content-type": "application/json; charset=utf-8", "cache-control": "no-store"}
+Header = Callable[[str], str | None]
+Response = tuple[int, dict[str, str], str]
+
+
+def authorized(given: str | None, token: str | None) -> bool:
+    if not token or not given:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8"))
+
+
+def bearer(value: str | None) -> str | None:
+    if value and value.lower().startswith("bearer "):
+        return value[7:].strip()
+    return None
+
+
+def _json(status: int, payload: Any) -> Response:
+    return status, dict(JSON_HEADERS), json.dumps(payload)
+
+
+async def route(method: str, url: str, header: Header, body: str, store: Store, token: str | None,
+                now: Callable | None = None) -> Response:
+    path = urlsplit(url).path.rstrip("/") or "/"
+    method = method.upper()
+
+    if path == "/health":
+        return _json(200, {"ok": True})
+
+    if path == "/mcp" or path.startswith("/mcp/"):
+        given = path[len("/mcp/"):] if path.startswith("/mcp/") else bearer(header("authorization"))
+        if not authorized(given, token):
+            return _json(404 if path.startswith("/mcp/") else 401, {"error": "not found" if path.startswith("/mcp/") else "a token is needed"})
+        if method == "POST":
+            status, out = await handle_post(body, Tracker(store, now))
+            return (status, dict(JSON_HEADERS), out) if out is not None else (status, {}, "")
+        return 405, {"allow": "POST"}, ""
+
+    if path.startswith("/api/"):
+        if not authorized(bearer(header("authorization")), token):
+            return _json(401, {"error": "a token is needed"})
+        tracker = Tracker(store, now)
+        if path == "/api/overview" and method == "GET":
+            return _json(200, await tracker.overview())
+        if path == "/api/tool" and method == "POST":
+            try:
+                request = json.loads(body or "{}")
+            except ValueError:
+                return _json(400, {"error": "the body is not JSON"})
+            name = request.get("name")
+            if name not in tools.HANDLERS:
+                return _json(404, {"error": f"no tool {name!r}"})
+            try:
+                reply = await tools.call(tracker, name, request.get("arguments") or {})
+            except tools.ToolError as error:
+                return _json(400, {"error": str(error)})
+            return _json(200, {"text": reply.text, "data": reply.data, "error": reply.error})
+        return _json(404, {"error": "not found"})
+
+    return _json(404, {"error": "not found"})

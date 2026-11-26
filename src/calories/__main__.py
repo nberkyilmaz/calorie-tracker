@@ -15,7 +15,8 @@ from pathlib import Path
 from .checks import Finding
 from .importer import import_text
 from .parse import Log
-from .store import SqliteStore, render, schema_statements
+from .sqlite_store import SqliteStore
+from .store import render, schema_statements
 from .text import short_date
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,11 +43,27 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--schema", action="store_true", help="put the schema first (a new, empty database)")
     seed.add_argument("--year", type=int)
 
+    serve = commands.add_parser("serve", help="run the connector and the dashboard on this machine")
+    serve.add_argument("--db", type=Path, default=DEFAULT_DB)
+    serve.add_argument("--port", type=int, default=8787)
+    serve.add_argument("--token", help="defaults to $CALORIES_TOKEN, or a new random one")
+
+    stdio = commands.add_parser("stdio", help="the connector over stdin/stdout, for a local MCP client")
+    stdio.add_argument("--db", type=Path, default=DEFAULT_DB)
+
     args = parser.parse_args(argv)
     if args.command == "import":
         return asyncio.run(_import(args))
     if args.command == "seed-sql":
         return _seed_sql(args)
+    if args.command == "serve":
+        from .local import serve as run_server
+
+        return run_server(args.db, args.port, args.token)
+    if args.command == "stdio":
+        from .local import stdio as run_stdio
+
+        return run_stdio(args.db)
     return 2
 
 
@@ -76,7 +93,7 @@ def _seed_sql(args: argparse.Namespace) -> int:
     if args.schema:
         body = "".join(statement + ";\n" for statement in schema_statements()) + body
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(body, encoding="utf-8")
+    args.out.write_bytes(body.encode("utf-8"))  # LF only: CRLF would end up inside stored text
     print(report(log, findings, args.log))
     print(f"Wrote {len(statements)} statements to {_shown(args.out)}")
     return 1 if any(f.level == "error" for f in findings) else 0

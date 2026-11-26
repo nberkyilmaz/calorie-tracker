@@ -1,9 +1,10 @@
 """Where the rows live. Everything above this module talks to a `Store`, so the same code
-runs on the laptop (SQLite) and in the Cloudflare Worker (D1, see worker/d1.py)."""
+runs on the laptop (SQLite, `sqlite_store.py`) and in the Cloudflare Worker (D1, `d1.py`).
+
+Nothing here imports sqlite3: the Worker's Python has no use for it."""
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
@@ -35,40 +36,6 @@ def schema_statements() -> list[str]:
         line for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("--")
     )
     return [part.strip() for part in text.split(";") if part.strip()]
-
-
-class SqliteStore:
-    def __init__(self, path: str | Path = ":memory:"):
-        self.path = str(path)
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(self.path)
-        self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA foreign_keys = ON")
-
-    def create_schema(self) -> None:
-        self.connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-        self.connection.commit()
-
-    async def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
-
-    async def run(self, sql: str, params: Sequence[Any] = ()) -> int | None:
-        cursor = self.connection.execute(sql, tuple(params))
-        self.connection.commit()
-        return cursor.lastrowid
-
-    async def batch(self, statements: list[Statement]) -> None:
-        try:
-            for sql, params in statements:
-                self.connection.execute(sql, tuple(params))
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-
-    def close(self) -> None:
-        self.connection.close()
 
 
 def literal(value: Any) -> str:

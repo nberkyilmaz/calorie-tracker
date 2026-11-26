@@ -1,0 +1,400 @@
+"""The tools the connector offers, described for the model that calls them.
+
+The descriptions are written for a voice conversation: the model hears "three dates and
+150 grams of the Liberté yoghurt" and has to know which tool takes that, and what to leave
+to the server (the label arithmetic, the running total, the weekly limits).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable
+
+from .service import Reply, Tracker
+
+DATE = {"type": "string", "description": "YYYY-MM-DD, 'today' or 'yesterday'. Leave out for today."}
+NUMBER = {"type": "number"}
+
+FOOD_ITEM = {
+    "type": "object",
+    "properties": {
+        "food": {
+            "type": "string",
+            "description": (
+                "What was eaten, as the owner said it, with the amount: 'Sukkary dates, 3', "
+                "'Liberté 0% Greek yoghurt, 150 g', 'Chicken shawarma wrap, no sauce'."
+            ),
+        },
+        "kcal": {
+            "type": "number",
+            "description": (
+                "Calories. Round up when estimating. Leave out when the food is in the owner's list "
+                "and grams or a count are given: the server works it out from the label. A number "
+                "under the label is raised to the label."
+            ),
+        },
+        "likely_kcal": {"type": "number", "description": "Your honest best guess, when kcal was rounded up on purpose."},
+        "grams": {"type": "number", "description": "Weighed grams (after taking off bones, if the owner weighed them)."},
+        "count": {"type": "number", "description": "How many pieces, when counted rather than weighed."},
+        "ml": {"type": "number", "description": "Millilitres, for drinks."},
+        "protein_g": {**NUMBER, "description": "Grams of protein, when you can estimate it."},
+        "fat_g": NUMBER,
+        "carbs_g": NUMBER,
+        "fibre_g": NUMBER,
+        "place": {"type": "string", "description": "Restaurant or shop, when eating out."},
+        "note": {"type": "string"},
+    },
+    "required": ["food"],
+}
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "log_food",
+        "title": "Log food",
+        "description": (
+            "Log what the owner ate, one item per food. Use the owner's own words for the food. "
+            "Returns the day's running total, what is left of the target, protein so far, and any "
+            "weekly limit the food counts against: tell the owner those numbers."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "items": {"type": "array", "items": FOOD_ITEM, "minItems": 1},
+                "date": DATE,
+                "time": {"type": "string", "description": "HH:MM local time, if not now."},
+            },
+            "required": ["items"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "day_summary",
+        "title": "Day so far",
+        "description": (
+            "The day's totals: calories against the target, what is left, protein, fat, carbs, fibre, "
+            "the likely range, weigh-ins and exercise. With detail, lists every item with its number "
+            "[#id], which fix_entry and remove_entry need."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"date": DATE, "detail": {"type": "boolean", "description": "List every item."}},
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "find_food",
+        "title": "Look up a food",
+        "description": (
+            "Look a food up in the owner's own list (labels they read out, and their rules of thumb). "
+            "Give grams, a count or ml to get the calories for that amount. Use this before estimating "
+            "anything packaged the owner has had before."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "grams": NUMBER, "count": NUMBER, "ml": NUMBER},
+            "required": ["query"],
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "save_food",
+        "title": "Remember a label",
+        "description": (
+            "Save a food's numbers so it can be logged by weight or count later: when the owner reads "
+            "out a label ('230 calories per 40 grams, 5 grams of protein'), or settles on a rule of "
+            "thumb (basis 'estimate'). Saving the same name again updates it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "kcal": {"type": "number", "description": "Calories for `amount` of `unit`."},
+                "amount": {"type": "number"},
+                "unit": {"type": "string", "enum": ["g", "ml", "piece"]},
+                "protein_g": {**NUMBER, "description": "For the same amount."},
+                "fat_g": NUMBER,
+                "carbs_g": NUMBER,
+                "fibre_g": NUMBER,
+                "basis": {"type": "string", "enum": ["label", "estimate"]},
+                "pieces_in_amount": {**NUMBER, "description": "How many pieces the amount is, if the label says."},
+                "grams_in_amount": {**NUMBER, "description": "Grams in the amount, when the unit is pieces."},
+                "notes": {"type": "string"},
+                "place": {"type": "string", "description": "Restaurant, for a dish from one."},
+            },
+            "required": ["name", "kcal", "amount", "unit"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "log_weight",
+        "title": "Log a weigh-in",
+        "description": (
+            "Log a weigh-in. Morning weigh-ins (after the bathroom, before eating or drinking) are the "
+            "ones the trend uses; anything else is 'daytime' or 'other'. Returns the 7-day average and "
+            "how it compares with the week before."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "weight": NUMBER,
+                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "kind": {"type": "string", "enum": ["morning", "daytime", "other"]},
+                "date": DATE,
+                "time": {"type": "string"},
+                "note": {"type": "string"},
+            },
+            "required": ["weight"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "log_workout",
+        "title": "Log exercise",
+        "description": (
+            "Log exercise: gym (with the lifts, if given), soccer, walks, rides. It is never eaten back; "
+            "the food target stays the same."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "'Gym: legs', 'Soccer, 1 h', 'Walk 54 min'."},
+                "kcal_estimate": {"type": "integer"},
+                "details": {"type": "string", "description": "Sets, reps and weights, as said."},
+                "date": DATE,
+            },
+            "required": ["summary"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "log_event",
+        "title": "Note something",
+        "description": (
+            "Note something that can move the scale or the appetite, so a jump on the weight chart has "
+            "an explanation: started or stopped a supplement, a very salty meal, a late dinner, poor "
+            "sleep, a cold, travel."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "date": DATE},
+            "required": ["text"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "fix_entry",
+        "title": "Correct an item",
+        "description": (
+            "Correct a logged item: a different amount, food or number. entry_id is the [#id] from "
+            "day_summary with detail, or 'last' for the most recent item. Give only what changes; with "
+            "new grams or a count and no kcal, the label is used again."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entry_id": {"type": "string", "description": "The item's number (from [#id]) or 'last'."},
+                "food": {"type": "string"},
+                "kcal": NUMBER,
+                "grams": NUMBER,
+                "count": NUMBER,
+                "likely_kcal": NUMBER,
+                "protein_g": NUMBER,
+                "fat_g": NUMBER,
+                "carbs_g": NUMBER,
+                "fibre_g": NUMBER,
+                "date": DATE,
+            },
+            "required": ["entry_id"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "remove_entry",
+        "title": "Remove an item",
+        "description": "Remove a logged item: the [#id] from day_summary with detail, or 'last'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"entry_id": {"type": "string", "description": "The item's number (from [#id]) or 'last'."}},
+            "required": ["entry_id"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True},
+    },
+    {
+        "name": "what_fits",
+        "title": "What still fits",
+        "description": (
+            "Suggest portions of the owner's own foods that fit in what is left today, most protein per "
+            "calorie first when protein is short. Skips foods past a weekly limit."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kcal_left": {**NUMBER, "description": "Leave out to use what is left today."},
+                "protein_short": {**NUMBER, "description": "Leave out to use today's protein against the target."},
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "weekly_review",
+        "title": "Weekly review",
+        "description": (
+            "The week (Monday to Sunday) so far or a past week: average calories logged and likely, days "
+            "over or well under, protein and fibre, the weekly weight average against the week before, "
+            "the two-week rule (no drop in two weeks means trim 100 to 200 kcal), workouts, notes."
+        ),
+        "inputSchema": {"type": "object", "properties": {"date": {**DATE, "description": "Any day in the week wanted."}}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "progress",
+        "title": "Weight progress",
+        "description": (
+            "The weight trend: last weigh-in, 7-day average, smoothed trend, rate per week, when the goal "
+            "comes at that rate, and the owner's real maintenance worked out from their own intake and "
+            "weight once there are two weeks of data."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "friend_message",
+        "title": "End-of-day message",
+        "description": (
+            "The end-of-day message for the owner's friend, in their exact format, plus the list of "
+            "what was eaten. If they ask for the list in Spanish, translate the food names yourself."
+        ),
+        "inputSchema": {"type": "object", "properties": {"date": DATE}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "set_targets",
+        "title": "Change targets",
+        "description": "Change the daily calorie target, the protein range, the goal weight or the time zone (a city works: 'Calgary').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_kcal": {"type": "integer"},
+                "protein_low": NUMBER,
+                "protein_high": NUMBER,
+                "goal_kg": NUMBER,
+                "timezone": {"type": "string"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "about_me",
+        "title": "Rules and profile",
+        "description": "The owner's logging rules, profile and targets. Read this at the start of a new conversation about food.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
+]
+
+
+class ToolError(Exception):
+    """Bad arguments: reported to the model as a tool error it can correct."""
+
+
+def _number(args: dict[str, Any], key: str) -> float | None:
+    value = args.get(key)
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ToolError(f"{key} should be a number, not {value!r}")
+
+
+def _required(args: dict[str, Any], key: str) -> Any:
+    if args.get(key) in (None, ""):
+        raise ToolError(f"{key} is required")
+    return args[key]
+
+
+async def call(tracker: Tracker, name: str, args: dict[str, Any]) -> Reply:
+    handler = HANDLERS.get(name)
+    if handler is None:
+        raise KeyError(name)
+    return await handler(tracker, args or {})
+
+
+async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
+    items = _required(a, "items")
+    if not isinstance(items, list):
+        raise ToolError("items should be a list of foods")
+    cleaned = []
+    for item in items:
+        if isinstance(item, str):
+            item = {"food": item}
+        if not isinstance(item, dict):
+            raise ToolError("each item should be an object with at least 'food'")
+        for key in ("kcal", "likely_kcal", "grams", "count", "ml", "protein_g", "fat_g", "carbs_g", "fibre_g"):
+            item[key] = _number(item, key)
+        cleaned.append(item)
+    return await t.log_food(cleaned, a.get("date"), a.get("time"))
+
+
+async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
+    return await t.save_food(
+        str(_required(a, "name")),
+        _number(a, "kcal") if a.get("kcal") is not None else _required(a, "kcal"),
+        _number(a, "amount") if a.get("amount") is not None else _required(a, "amount"),
+        str(_required(a, "unit")),
+        protein_g=_number(a, "protein_g"),
+        fat_g=_number(a, "fat_g"),
+        carbs_g=_number(a, "carbs_g"),
+        fibre_g=_number(a, "fibre_g"),
+        basis=a.get("basis") or "label",
+        pieces_in_amount=_number(a, "pieces_in_amount"),
+        grams_in_amount=_number(a, "grams_in_amount"),
+        notes=a.get("notes"),
+        place=a.get("place"),
+    )
+
+
+async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
+    return await t.fix_entry(
+        _required(a, "entry_id"),
+        food=a.get("food"),
+        kcal=_number(a, "kcal"),
+        grams=_number(a, "grams"),
+        count=_number(a, "count"),
+        likely_kcal=_number(a, "likely_kcal"),
+        protein_g=_number(a, "protein_g"),
+        fat_g=_number(a, "fat_g"),
+        carbs_g=_number(a, "carbs_g"),
+        fibre_g=_number(a, "fibre_g"),
+        day=a.get("date"),
+    )
+
+
+HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
+    "log_food": _log_food,
+    "day_summary": lambda t, a: t.day_summary(a.get("date"), bool(a.get("detail"))),
+    "find_food": lambda t, a: t.find_food(str(_required(a, "query")), _number(a, "grams"), _number(a, "count"), _number(a, "ml")),
+    "save_food": _save_food,
+    "log_weight": lambda t, a: t.log_weight(
+        _number(a, "weight") if a.get("weight") is not None else _required(a, "weight"),
+        a.get("unit") or "lb", a.get("kind") or "morning", a.get("date"), a.get("time"), a.get("note"),
+    ),
+    "log_workout": lambda t, a: t.log_workout(
+        str(_required(a, "summary")),
+        int(_number(a, "kcal_estimate")) if a.get("kcal_estimate") is not None else None,
+        a.get("details"), a.get("date"),
+    ),
+    "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date")),
+    "fix_entry": _fix_entry,
+    "remove_entry": lambda t, a: t.remove_entry(_required(a, "entry_id")),
+    "what_fits": lambda t, a: t.what_fits(_number(a, "kcal_left"), _number(a, "protein_short")),
+    "weekly_review": lambda t, a: t.weekly_review(a.get("date")),
+    "progress": lambda t, a: t.progress(),
+    "friend_message": lambda t, a: t.friend_message(a.get("date")),
+    "set_targets": lambda t, a: t.set_targets(
+        int(_number(a, "target_kcal")) if a.get("target_kcal") is not None else None,
+        _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
+    ),
+    "about_me": lambda t, a: t.about(),
+}
+
+assert set(HANDLERS) == {tool["name"] for tool in TOOLS}

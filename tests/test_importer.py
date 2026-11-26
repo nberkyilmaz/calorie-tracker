@@ -7,7 +7,8 @@ from tests import FIXTURES
 
 from calories.importer import import_text, settings_from
 from calories.parse import parse
-from calories.store import SqliteStore, render, schema_statements
+from calories.sqlite_store import SqliteStore
+from calories.store import render, schema_statements
 
 SAMPLE = (FIXTURES / "sample-log.md").read_text(encoding="utf-8")
 

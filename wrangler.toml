@@ -1,0 +1,20 @@
+# The connector and the dashboard, as one Python Worker on the free plan. See docs/deploy.md.
+name = "calorie-tracker"
+main = "src/worker.py"
+compatibility_date = "2026-10-01"
+# The Workers SDK ships inside the runtime, so the project needs no Python packages.
+compatibility_flags = ["python_workers", "disable_python_external_sdk"]
+
+# The dashboard's page, script and styles. Paths that aren't files go to the Worker.
+[assets]
+directory = "web"
+
+# Created with `wrangler d1 create calorie-tracker`. Not a secret: it names a database
+# only this account can reach. The token is a secret: `wrangler secret put MCP_TOKEN`.
+[[d1_databases]]
+binding = "DB"
+database_name = "calorie-tracker"
+database_id = "29aa7a3c-81ef-422a-abc8-ff53e10b02b6"
+
+[observability]
+enabled = true
