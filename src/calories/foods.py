@@ -35,6 +35,7 @@ class Food:
     carbs_g: float | None = None
     fibre_g: float | None = None
     salty: bool = False
+    place: str | None = None
 
     def expected_kcal(
         self,

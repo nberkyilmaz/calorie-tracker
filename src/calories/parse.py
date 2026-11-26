@@ -47,6 +47,11 @@ GRAMS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*g\b")
 ML = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*to\s*(\d+(?:\.\d+)?))?\s*ml\b", re.I)
 MEASURED = re.compile(r"\d\s*(?:g|ml|kg|lb|oz)\b", re.I)
 COUNT = re.compile(r"^\s*(\d+(?:\.\d+)?)\b")
+# Speech-to-text writes small amounts as words as often as digits.
+WORD_NUMBERS = {
+    "half": 0.5, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "a couple of": 2,
+}
 EXERCISE_KCAL = re.compile(r"\((?:about\s+)?(\d[\d,]*)\)\s*$")
 
 
@@ -302,8 +307,15 @@ def quantities(text: str) -> tuple[float | None, float | None, float | None, flo
     parts = split_top_level(text)
     if len(parts) > 1:
         part = re.sub(r"\([^)]*\)", "", parts[1])
-        if not MEASURED.search(part) and (match := COUNT.match(part)):
-            count = float(match[1])
+        if not MEASURED.search(part):
+            if match := COUNT.match(part):
+                count = float(match[1])
+            else:
+                lowered = part.strip().lower()
+                for word, value in sorted(WORD_NUMBERS.items(), key=lambda pair: -len(pair[0])):
+                    if lowered == word or lowered.startswith(word + " "):
+                        count = float(value)
+                        break
     return weight, ml_low, ml_high, count
 
 

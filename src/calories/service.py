@@ -59,7 +59,10 @@ def food_from_row(row: dict[str, Any]) -> Food:
             "piece_kcal_high", "protein_g", "fat_g", "carbs_g", "fibre_g", "notes",
         )
     }
-    return Food(row["id"], row["name"], row["basis"], row.get("source_text") or "", salty=bool(row.get("salty")), **fields)
+    return Food(
+        row["id"], row["name"], row["basis"], row.get("source_text") or "",
+        salty=bool(row.get("salty")), place=row.get("place"), **fields,
+    )
 
 
 class Tracker:
@@ -185,7 +188,13 @@ class Tracker:
         if item.get("ml") is not None:
             ml_low = ml_high = float(item["ml"])
         name = split_top_level(text)[0]
-        food = match_food(name, text, foods)
+        food = None
+        place = str(item.get("place") or "").strip().lower()
+        if place:
+            # A dish from a restaurant the owner has saved: that restaurant's version first.
+            here = [f for f in foods if f.place and (place in f.place.lower() or f.place.lower() in place)]
+            food = match_food(name, text, here)
+        food = food or match_food(name, text, foods)
         expected = None
         if food:
             probe = Entry(date.today(), 0, text, name, 0, grams=grams, ml_low=ml_low, ml_high=ml_high, count=count)
@@ -500,7 +509,7 @@ class Tracker:
         self._foods = None
         food = Food(0, name.strip(), basis, "", kcal_low=kcal, kcal_high=kcal, amount=amount, unit=unit,
                     amount_grams=amount_grams, pieces=pieces, piece_kcal_low=piece_kcal, piece_kcal_high=piece_kcal,
-                    protein_g=protein_g)
+                    protein_g=protein_g, place=place)
         return Reply("Saved. " + describe_food(food), {"name": name.strip()})
 
     # --- weight, exercise, events -----------------------------------------------
@@ -806,6 +815,7 @@ class Tracker:
                 for f in foods
             ],
             "checks": checks,
+            "meals": await self.meals(),
         }
 
 
@@ -828,6 +838,8 @@ def describe_food(food: Food) -> str:
         text += f", about {kcal_text(food.piece_kcal_high)} each"
     if food.protein_g is not None:
         text += f", {food.protein_g:g} g protein"
+    if food.place:
+        text += f", at {food.place}"
     return text + "."
 
 

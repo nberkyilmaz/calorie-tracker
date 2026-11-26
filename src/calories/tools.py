@@ -42,7 +42,7 @@ FOOD_ITEM = {
         "fat_g": NUMBER,
         "carbs_g": NUMBER,
         "fibre_g": NUMBER,
-        "place": {"type": "string", "description": "Restaurant or shop, when eating out."},
+        "place": {"type": "string", "description": "Restaurant or shop, when eating out: a dish saved with that place is used first."},
         "note": {"type": "string"},
     },
     "required": ["food"],

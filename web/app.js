@@ -338,6 +338,16 @@ function drawFoods() {
   };
   filter.oninput = paint;
   paint();
+  const meals = $("meals");
+  meals.replaceChildren();
+  for (const meal of data.meals || []) {
+    const li = document.createElement("li");
+    const name = document.createElement("strong");
+    name.textContent = meal.name;
+    li.append(name, document.createTextNode(`: ${meal.items.map((i) => i.food).join("; ")}`));
+    meals.appendChild(li);
+  }
+  if (!(data.meals || []).length) meals.textContent = "None yet.";
 }
 
 function drawChecks() {
@@ -380,6 +390,7 @@ function drawWeight() {
     ? `Morning weigh-ins. 7-day average ${fmt1(rolling.get(last.d))} lb` +
       (goalLb ? `; goal ${fmt(goalLb)} lb, ${fmt1(rolling.get(last.d) - goalLb)} to go.` : ".")
     : "No morning weigh-ins yet.";
+  $("weight-progress").textContent = data.progress_text || "";
   legend($("weight-legend"), [["dot", css("--series-1"), "Morning weigh-in"], ["line", css("--series-2"), "7-day average"], ["dot", css("--muted"), "Note (creatine, salty meal...)"]]);
   table($("weight-table"), [["Date", false], ["Weigh-in (lb)", true], ["7-day average", true]],
     points.map((p) => [dayLabel(p.d), fmt1(p.lb), fmt1(rolling.get(p.d))]));

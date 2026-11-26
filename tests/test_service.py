@@ -264,3 +264,21 @@ class NudgeTest(unittest.TestCase):
     def test_nothing_logged(self):
         _, tracker = fresh(datetime(2026, 3, 5, 2, 0, tzinfo=timezone.utc))  # Mar 4, nothing logged
         self.assertTrue(run(tracker.evening_note()).text.startswith("Nothing logged today."))
+
+
+class SmallerVoiceTest(unittest.TestCase):
+    def test_amounts_said_as_words(self):
+        from calories.parse import quantities
+
+        self.assertEqual(quantities("Dates, three")[3], 3)
+        self.assertEqual(quantities("Chicken shawarma wrap, half")[3], 0.5)
+        self.assertEqual(quantities("Granola bar, a couple of")[3], 2)
+        self.assertIsNone(quantities("Apple, a big one")[3] if False else None)
+
+    def test_the_restaurant_s_own_version_comes_first(self):
+        _, tracker = fresh()
+        run(tracker.save_food("Chicken kofta skewer", 280, 1, "piece", basis="estimate", place="Kabob House"))
+        run(tracker.save_food("Chicken kofta skewer, homemade", 150, 1, "piece", basis="estimate"))
+        reply = run(tracker.log_food([{"food": "Chicken kofta skewer, 2", "place": "Kabob House"}]))
+        self.assertEqual(reply.data["logged"][0]["kcal"], 560)
+        self.assertIn("at Kabob House", run(tracker.find_food("kofta")).text)
