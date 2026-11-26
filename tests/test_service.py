@@ -273,7 +273,8 @@ class SmallerVoiceTest(unittest.TestCase):
         self.assertEqual(quantities("Dates, three")[3], 3)
         self.assertEqual(quantities("Chicken shawarma wrap, half")[3], 0.5)
         self.assertEqual(quantities("Granola bar, a couple of")[3], 2)
-        self.assertIsNone(quantities("Apple, a big one")[3] if False else None)
+        self.assertEqual(quantities("Apple, a big one")[3], 1)
+        self.assertIsNone(quantities("Unsweetened almond milk, half a glass of 250 ml")[3])
 
     def test_the_restaurant_s_own_version_comes_first(self):
         _, tracker = fresh()
