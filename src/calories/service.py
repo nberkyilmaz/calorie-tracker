@@ -852,8 +852,10 @@ class Tracker:
             "they said it. If they give grams or a count of something in their food list, leave kcal out and the "
             "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
             "After logging, tell them the running total and what is left (log_food returns it). Exercise is noted "
-            "with log_workout and never eaten back. Morning weigh-ins go in with log_weight; judge progress by the "
-            f"weekly average. The daily target is {targets.kcal:,} kcal."
+            "with log_workout and never eaten back; gym sets with log_lifts. Morning weigh-ins go in with "
+            "log_weight; judge progress by the weekly average. 'My usual breakfast' and the like are saved meals "
+            "(log_meal). For corrections use fix_entry or remove_entry with 'last'. When eating out, pass the "
+            f"place. The daily target is {targets.kcal:,} kcal."
         )
         if rules:
             text += " The owner's own rules: " + " ".join(r["text"] for r in rules)
