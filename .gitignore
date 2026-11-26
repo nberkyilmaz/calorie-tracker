@@ -1,0 +1,17 @@
+# Real food, weight and training data. Never in git, not even in a private repo:
+# a repo can be made public later, and its history goes with it.
+data/
+*.db
+*.db-journal
+seed*.sql
+
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.wrangler/
+.dev.vars
+
+# Personal: real numbers from the log. Kept beside the code, never committed.
+IDEAS.md
+docs/worklog.md

@@ -1,0 +1,147 @@
+"""Command line: `python cli.py import`, `python cli.py seed-sql`, ...
+
+Run from the repository root; `cli.py` puts `src/` on the path.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from collections import defaultdict
+from datetime import date
+from pathlib import Path
+
+from .checks import Finding
+from .importer import import_text
+from .parse import Log
+from .store import SqliteStore, render, schema_statements
+from .text import short_date
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+DEFAULT_LOG = DATA / "calorie-log.md"
+DEFAULT_DB = DATA / "calories.db"
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(prog="calories", description="The calorie log, kept somewhere permanent.")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    imp = commands.add_parser("import", help="read an exported log into the local database")
+    imp.add_argument("log", nargs="?", type=Path, default=DEFAULT_LOG)
+    imp.add_argument("--db", type=Path, default=DEFAULT_DB)
+    imp.add_argument("--snapshot", action="store_true", help="also keep a dated copy in data/snapshots/")
+    imp.add_argument("--year", type=int, help="the year, if the log has no 'Last updated' line")
+
+    seed = commands.add_parser("seed-sql", help="write the import as SQL for `wrangler d1 execute --file`")
+    seed.add_argument("log", nargs="?", type=Path, default=DEFAULT_LOG)
+    seed.add_argument("--out", type=Path, default=DATA / "seed.sql")
+    seed.add_argument("--schema", action="store_true", help="put the schema first (a new, empty database)")
+    seed.add_argument("--year", type=int)
+
+    args = parser.parse_args(argv)
+    if args.command == "import":
+        return asyncio.run(_import(args))
+    if args.command == "seed-sql":
+        return _seed_sql(args)
+    return 2
+
+
+async def _import(args: argparse.Namespace) -> int:
+    if not args.log.exists():
+        print(f"No log at {_shown(args.log)}")
+        return 2
+    raw = args.log.read_bytes()
+    text = raw.decode("utf-8-sig")
+    log, findings, statements = import_text(text, args.log.name, year=args.year)
+    store = SqliteStore(args.db)
+    store.create_schema()
+    await store.batch(statements)
+    store.close()
+    print(report(log, findings, args.log))
+    if args.snapshot:
+        path, made = snapshot(raw, log, DATA / "snapshots")
+        print(f"{'Saved a copy as' if made else 'Already saved as'} {_shown(path)}")
+    print(f"Wrote {_shown(args.db)}")
+    return 1 if any(f.level == "error" for f in findings) else 0
+
+
+def _seed_sql(args: argparse.Namespace) -> int:
+    text = args.log.read_bytes().decode("utf-8-sig")
+    log, findings, statements = import_text(text, args.log.name, year=args.year)
+    body = render(statements)
+    if args.schema:
+        body = "".join(statement + ";\n" for statement in schema_statements()) + body
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(body, encoding="utf-8")
+    print(report(log, findings, args.log))
+    print(f"Wrote {len(statements)} statements to {_shown(args.out)}")
+    return 1 if any(f.level == "error" for f in findings) else 0
+
+
+def snapshot(raw: bytes, log: Log, folder: Path) -> tuple[Path, bool]:
+    """A dated copy of the export, unless the same bytes are already saved under that date."""
+    stamp = (log.updated or date.today()).isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while True:
+        name = f"{stamp}-calorie-log.md" if number == 1 else f"{stamp}-calorie-log-{number}.md"
+        path = folder / name
+        if not path.exists():
+            path.write_bytes(raw)
+            return path, True
+        if path.read_bytes() == raw:
+            return path, False
+        number += 1
+
+
+def report(log: Log, findings: list[Finding], source: Path) -> str:
+    entries = log.entries()
+    matched = sum(1 for entry in entries if entry.food_id)
+    labels = sum(1 for food in log.foods if food.basis == "label")
+    morning = sum(1 for weigh in log.weigh_ins if weigh.kind == "morning")
+    span = f" ({short_date(log.days[0].date)} to {short_date(log.days[-1].date)})" if log.days else ""
+    lines = [
+        f"Read {_shown(source)}" + (f", last updated {log.updated_text}" if log.updated_text else ""),
+        f"  {len(log.days)} days{span}, {len(entries)} entries ({matched} matched to a food)",
+        f"  {labels} label foods, {len(log.foods) - labels} estimates, {len(log.weigh_ins)} weigh-ins "
+        f"({morning} morning), {len(log.events)} events",
+        "",
+        "Checks",
+    ]
+    for finding in findings:
+        lines.append(f"  {finding.level:<5} {finding.message}")
+        for item in finding.items:
+            lines.append(f"          {item}")
+    sources = top_sources(log)
+    if sources:
+        total = sum(entry.kcal for entry in entries) or 1
+        lines += ["", "Where the calories went"]
+        for name, kcal, days in sources[:6]:
+            lines.append(f"  {name:<34} {kcal:>6,} kcal  {kcal / total:>5.1%}  on {days} day(s)")
+    return "\n".join(lines)
+
+
+def top_sources(log: Log) -> list[tuple[str, int, int]]:
+    names = {food.id: food.name for food in log.foods}
+    kcal: dict[str, int] = defaultdict(int)
+    days: dict[str, set] = defaultdict(set)
+    for entry in log.entries():
+        name = names.get(entry.food_id, entry.name)
+        kcal[name] += entry.kcal
+        days[name].add(entry.date)
+    return sorted(((name, kcal[name], len(days[name])) for name in kcal), key=lambda item: -item[1])
+
+
+def _shown(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
