@@ -43,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--schema", action="store_true", help="put the schema first (a new, empty database)")
     seed.add_argument("--year", type=int)
 
+    schema = commands.add_parser("schema-sql", help="write the schema alone, to bring D1 up to date (new tables only)")
+    schema.add_argument("--out", type=Path, default=DATA / "schema.sql")
+
     serve = commands.add_parser("serve", help="run the connector and the dashboard on this machine")
     serve.add_argument("--db", type=Path, default=DEFAULT_DB)
     serve.add_argument("--port", type=int, default=8787)
@@ -56,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_import(args))
     if args.command == "seed-sql":
         return _seed_sql(args)
+    if args.command == "schema-sql":
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_bytes("".join(f"{statement};\n" for statement in schema_statements()).encode("utf-8"))
+        print(f"Wrote {_shown(args.out)}")
+        return 0
     if args.command == "serve":
         from .local import serve as run_server
 

@@ -4,6 +4,7 @@ text meant to be read aloud, and the same answer as data.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -162,6 +163,11 @@ class Tracker:
         grams, ml_low, ml_high, count = quantities(text)
         if item.get("grams") is not None:
             grams = float(item["grams"])
+        elif item.get("gross_grams") is not None:
+            # Weighed on the plate with the bones, the bones weighed afterwards.
+            grams = float(item["gross_grams"]) - float(item.get("bone_grams") or 0)
+            if grams <= 0:
+                return f"{text}: the bones weigh as much as the plate; check the two weights"
         if item.get("count") is not None:
             count = float(item["count"])
         if item.get("ml") is not None:
@@ -284,6 +290,42 @@ class Tracker:
             line += ", over the limit." if used > limit["max"] else "."
             lines.append(line)
         return " ".join(lines)
+
+    # --- meals ---------------------------------------------------------------------
+
+    async def save_meal(self, name: str, items: list[dict[str, Any]]) -> Reply:
+        name = " ".join(name.split())
+        if not name or not items:
+            return Reply("A meal needs a name and at least one item.", error=True)
+        await self.store.run(
+            "INSERT INTO meals (name, items) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET items = excluded.items",
+            (name, json.dumps(items)),
+        )
+        foods = "; ".join(str(item.get("food")) for item in items)
+        return Reply(f'Saved {name}: {foods}. Say "log my {name}" to log it all at once.', {"name": name, "items": items})
+
+    async def meals(self) -> list[dict[str, Any]]:
+        return [
+            {"name": row["name"], "items": json.loads(row["items"])}
+            for row in await self.store.all("SELECT name, items FROM meals ORDER BY name")
+        ]
+
+    async def log_meal(self, name: str, day: str | None = None, time: str | None = None) -> Reply:
+        meals = await self.meals()
+        meal = next((m for m in meals if m["name"].lower() == name.strip().lower()), None)
+        wanted = set(words(name)) - {"my", "usual", "meal"}
+        if meal is None and wanted:
+            scored = [(len(wanted & set(words(m["name"]))), m) for m in meals]
+            scored = [pair for pair in scored if pair[0]]
+            if scored:
+                meal = max(scored, key=lambda pair: pair[0])[1]
+        if meal is None:
+            known = ", ".join(m["name"] for m in meals) or "none yet"
+            return Reply(f"No saved meal called {name}. Saved meals: {known}.", {"meals": [m["name"] for m in meals]}, error=True)
+        reply = await self.log_food(meal["items"], day, time)
+        reply.text = f"{meal['name']}: {reply.text}"
+        reply.data["meal"] = meal["name"]
+        return reply
 
     # --- reading the day --------------------------------------------------------
 
@@ -649,6 +691,9 @@ class Tracker:
         if targets.goal_kg:
             lines.append(f"Goal weight {targets.goal_kg:g} kg.")
         lines.append(f"Time zone {targets.zone}.")
+        meals = await self.meals()
+        if meals:
+            lines.append("Saved meals: " + ", ".join(m["name"] for m in meals) + ".")
         if rules:
             lines.append("Rules: " + " ".join(r["text"] for r in rules))
         if profile:

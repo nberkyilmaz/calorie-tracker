@@ -33,7 +33,9 @@ FOOD_ITEM = {
             ),
         },
         "likely_kcal": {"type": "number", "description": "Your honest best guess, when kcal was rounded up on purpose."},
-        "grams": {"type": "number", "description": "Weighed grams (after taking off bones, if the owner weighed them)."},
+        "grams": {"type": "number", "description": "Weighed grams of what was eaten."},
+        "gross_grams": {"type": "number", "description": "Weight on the tared plate with the bones, when the bones are weighed after eating."},
+        "bone_grams": {"type": "number", "description": "The bones, weighed after eating: taken off gross_grams."},
         "count": {"type": "number", "description": "How many pieces, when counted rather than weighed."},
         "ml": {"type": "number", "description": "Millilitres, for drinks."},
         "protein_g": {**NUMBER, "description": "Grams of protein, when you can estimate it."},
@@ -65,6 +67,32 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["items"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "log_meal",
+        "title": "Log a saved meal",
+        "description": "Log a meal saved with save_meal ('my usual breakfast') in one go. Returns the running total.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "date": DATE, "time": {"type": "string"}},
+            "required": ["name"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "save_meal",
+        "title": "Save a meal",
+        "description": (
+            "Save a meal the owner eats often so it can be logged in one go with log_meal: a name ('usual "
+            "breakfast') and its items, as for log_food. Leave kcal out for foods in the owner's list. "
+            "Saving the same name again replaces it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "items": {"type": "array", "items": FOOD_ITEM, "minItems": 1}},
+            "required": ["name", "items"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "day_summary",
@@ -319,7 +347,12 @@ async def call(tracker: Tracker, name: str, args: dict[str, Any]) -> Reply:
     return await handler(tracker, args or {})
 
 
-async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
+NUMERIC_ITEM_KEYS = (
+    "kcal", "likely_kcal", "grams", "gross_grams", "bone_grams", "count", "ml", "protein_g", "fat_g", "carbs_g", "fibre_g",
+)
+
+
+def _items(a: dict[str, Any]) -> list[dict[str, Any]]:
     items = _required(a, "items")
     if not isinstance(items, list):
         raise ToolError("items should be a list of foods")
@@ -327,12 +360,16 @@ async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
     for item in items:
         if isinstance(item, str):
             item = {"food": item}
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not item.get("food"):
             raise ToolError("each item should be an object with at least 'food'")
-        for key in ("kcal", "likely_kcal", "grams", "count", "ml", "protein_g", "fat_g", "carbs_g", "fibre_g"):
+        for key in NUMERIC_ITEM_KEYS:
             item[key] = _number(item, key)
-        cleaned.append(item)
-    return await t.log_food(cleaned, a.get("date"), a.get("time"))
+        cleaned.append({k: v for k, v in item.items() if v is not None})
+    return cleaned
+
+
+async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
+    return await t.log_food(_items(a), a.get("date"), a.get("time"))
 
 
 async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
@@ -371,6 +408,8 @@ async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
 
 HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "log_food": _log_food,
+    "log_meal": lambda t, a: t.log_meal(str(_required(a, "name")), a.get("date"), a.get("time")),
+    "save_meal": lambda t, a: t.save_meal(str(_required(a, "name")), _items(a)),
     "day_summary": lambda t, a: t.day_summary(a.get("date"), bool(a.get("detail"))),
     "find_food": lambda t, a: t.find_food(str(_required(a, "query")), _number(a, "grams"), _number(a, "count"), _number(a, "ml")),
     "save_food": _save_food,

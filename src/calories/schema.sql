@@ -150,3 +150,12 @@ CREATE TABLE IF NOT EXISTS checks (
   message TEXT NOT NULL,
   item TEXT
 );
+
+-- Meals eaten often ("my usual breakfast"), logged in one go. `items` is the JSON list
+-- log_food takes.
+CREATE TABLE IF NOT EXISTS meals (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  items TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);

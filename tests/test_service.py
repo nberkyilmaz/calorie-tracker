@@ -182,3 +182,51 @@ class RoundingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VoiceDetailsTest(unittest.TestCase):
+    def test_a_name_said_without_accents_still_matches(self):
+        _, tracker = fresh()
+        run(tracker.save_food("Liberté 0% Greek yoghurt", 70, 115, "g", protein_g=11))
+        reply = run(tracker.log_food([{"food": "Liberte Greek yoghurt, 150 g"}]))
+        self.assertFalse(reply.error)
+        self.assertEqual(reply.data["logged"][0]["food"], "Liberté 0% Greek yoghurt")
+
+    def test_bones_are_taken_off(self):
+        _, tracker = fresh()
+        reply = run(tracker.log_food([{"food": "Chicken thighs, 3, skin off", "gross_grams": 290, "bone_grams": 51}]))
+        logged = reply.data["logged"][0]
+        self.assertEqual(logged["grams"], 239)
+        self.assertEqual(logged["kcal"], 445)  # 185 per 100 g x 239 g = 442 -> 445
+
+    def test_bones_heavier_than_the_plate(self):
+        _, tracker = fresh()
+        reply = run(tracker.log_food([{"food": "Chicken thighs", "gross_grams": 50, "bone_grams": 60}]))
+        self.assertTrue(reply.error)
+
+    def test_save_and_log_a_meal(self):
+        _, tracker = fresh()
+        run(tracker.save_meal("usual breakfast", [{"food": "Eggs, 3, no oil"}, {"food": "Unsweetened almond milk, 250 ml"}]))
+        reply = run(tracker.log_meal("my usual breakfast"))
+        self.assertFalse(reply.error)
+        self.assertTrue(reply.text.startswith("usual breakfast: Logged Eggs, 3, no oil: 225"))
+        self.assertEqual(len(reply.data["logged"]), 2)
+
+    def test_an_unknown_meal_lists_the_saved_ones(self):
+        _, tracker = fresh()
+        run(tracker.save_meal("usual breakfast", [{"food": "Apple", "kcal": 95}]))
+        reply = run(tracker.log_meal("dinner"))
+        self.assertTrue(reply.error)
+        self.assertIn("Saved meals: usual breakfast.", reply.text)
+
+    def test_notes_are_short_enough_to_say(self):
+        from calories.service import short_note
+
+        self.assertEqual(
+            short_note("Supplements: creatine 5 g per day since Mar 2 (3 to 5 g is enough; holds 1 to 2 lb of water)"),
+            "Supplements: creatine 5 g per day since Mar 2",
+        )
+        self.assertEqual(
+            short_note("Two big coffees (700 ml) may have raised the reading on Mar 2."),
+            "Two big coffees may have raised the reading on Mar 2",
+        )
