@@ -159,3 +159,18 @@ CREATE TABLE IF NOT EXISTS meals (
   items TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+
+-- Sets from the gym, for progress toward the owner's lift goals.
+CREATE TABLE IF NOT EXISTS lifts (
+  id INTEGER PRIMARY KEY,
+  date TEXT NOT NULL,
+  exercise TEXT NOT NULL,
+  sets INTEGER NOT NULL DEFAULT 1,
+  reps INTEGER NOT NULL,
+  weight_lb REAL NOT NULL,
+  note TEXT,
+  source TEXT NOT NULL DEFAULT 'voice',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS lifts_by_exercise ON lifts (exercise, date);

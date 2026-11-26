@@ -194,6 +194,46 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
     },
     {
+        "name": "log_lifts",
+        "title": "Log gym sets",
+        "description": (
+            "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Weight "
+            "is the total on the bar or machine in lb unless kg is said; for plates per side, add the bar "
+            "yourself. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "exercise": {"type": "string"},
+                            "sets": {"type": "integer"},
+                            "reps": {"type": "integer"},
+                            "weight": NUMBER,
+                            "unit": {"type": "string", "enum": ["lb", "kg"]},
+                            "note": {"type": "string"},
+                        },
+                        "required": ["exercise", "reps", "weight"],
+                    },
+                },
+                "date": DATE,
+            },
+            "required": ["items"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "lift_progress",
+        "title": "Gym progress",
+        "description": "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the owner's goal (such as a 225 lb bench).",
+        "inputSchema": {"type": "object", "properties": {"exercise": {"type": "string", "description": "One lift, or leave out for all."}}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
         "name": "log_event",
         "title": "Note something",
         "description": (
@@ -368,6 +408,22 @@ def _items(a: dict[str, Any]) -> list[dict[str, Any]]:
     return cleaned
 
 
+async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
+    items = _required(a, "items")
+    if not isinstance(items, list):
+        raise ToolError("items should be a list of lifts")
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("exercise"):
+            raise ToolError("each lift needs an exercise")
+        weight, reps = _number(item, "weight"), _number(item, "reps")
+        if weight is None or reps is None or reps < 1:
+            raise ToolError(f"{item.get('exercise')}: reps and weight are needed")
+        sets = _number(item, "sets")
+        cleaned.append({**item, "weight": weight, "reps": int(reps), "sets": int(sets) if sets else 1})
+    return await t.log_lifts(cleaned, a.get("date"))
+
+
 async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
     return await t.log_food(_items(a), a.get("date"), a.get("time"))
 
@@ -422,6 +478,8 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
         int(_number(a, "kcal_estimate")) if a.get("kcal_estimate") is not None else None,
         a.get("details"), a.get("date"),
     ),
+    "log_lifts": _log_lifts,
+    "lift_progress": lambda t, a: t.lift_progress(a.get("exercise")),
     "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date")),
     "fix_entry": _fix_entry,
     "remove_entry": lambda t, a: t.remove_entry(_required(a, "entry_id")),

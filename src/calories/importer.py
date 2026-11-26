@@ -32,6 +32,9 @@ SETTING_PATTERNS = [
 LIMIT = re.compile(
     r"max(?:imum)?\s+(?P<max>\d+)\s+(?P<unit>[a-z]+)\s+of\s+(?P<word>[a-z]+)\s+per\s+(?P<period>week|day)", re.I
 )
+LIFT_GOAL = re.compile(
+    r"(?P<lift>bench press|squat|deadlift|overhead press)\s+(?:of\s+)?(?P<lb>\d{2,3})\s*lb", re.I
+)
 FRIEND_FORMAT = re.compile(r'"(?P<format>Today\'s totals:[^"]+)"')
 
 
@@ -69,6 +72,12 @@ def settings_from(log: Log) -> dict[str, str]:
             )
     if limits:
         found["weekly_limits"] = json.dumps(limits)
+    goals = {}
+    for line in lines:
+        for match in LIFT_GOAL.finditer(line):
+            goals[match["lift"].lower()] = float(match["lb"])
+    if goals:
+        found["lift_goals"] = json.dumps(goals)
     for line in log.rules:
         if match := FRIEND_FORMAT.search(line):
             found["friend_message_format"] = match["format"]

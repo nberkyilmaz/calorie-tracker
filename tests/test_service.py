@@ -283,3 +283,31 @@ class SmallerVoiceTest(unittest.TestCase):
         reply = run(tracker.log_food([{"food": "Chicken kofta skewer, 2", "place": "Kabob House"}]))
         self.assertEqual(reply.data["logged"][0]["kcal"], 560)
         self.assertIn("at Kabob House", run(tracker.find_food("kofta")).text)
+
+
+class LiftTest(unittest.TestCase):
+    def test_log_and_progress_against_a_goal(self):
+        store, tracker = fresh()
+        run(store.run("INSERT INTO settings (key, value) VALUES ('lift_goals', '{\"bench press\": 225}')"))
+        tracker = Tracker(store, lambda: EVENING)
+        first = run(tracker.log_lifts([{"exercise": "Bench", "sets": 3, "reps": 8, "weight": 135}], day="2026-03-02"))
+        self.assertIn("bench press 3 x 8 at 135 lb, estimated max 171; 54 lb from 225", first.text)
+        second = run(tracker.log_lifts([{"exercise": "bench press", "sets": 3, "reps": 6, "weight": 155}]))
+        self.assertIn("a new best (was 171)", second.text)
+        progress = run(tracker.lift_progress("bench"))
+        self.assertIn("bench press: best 155 x 6 on Mar 3, estimated max 186, up 15 since the first session; 39 lb to the 225 goal.", progress.text)
+
+    def test_lifts_fill_in_the_day_s_gym_workout(self):
+        store, tracker = fresh()
+        # Mar 3 already has "Gym: back" from the import.
+        run(tracker.log_lifts([{"exercise": "Lat pulldown", "sets": 3, "reps": 10, "weight": 100}]))
+        rows = run(store.all("SELECT summary, details FROM workouts WHERE date = '2026-03-03'"))
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Gym: lat pulldown 3 x 10 at 100 lb", rows[0]["details"])
+
+    def test_the_goal_comes_from_the_profile(self):
+        from calories.importer import settings_from
+        from calories.parse import parse
+
+        log = parse("## Profile\n\n- Fitness goals: bench press 225 lb, a faster 5 km\n", year=2026)
+        self.assertEqual(json.loads(settings_from(log)["lift_goals"]), {"bench press": 225.0})

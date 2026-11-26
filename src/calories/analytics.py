@@ -354,6 +354,28 @@ def limit_use(limits: list[dict], entries: Iterable[Row]) -> list[tuple[dict, fl
     return out
 
 
+# --- lifts ---------------------------------------------------------------------
+
+LIFT_ALIASES = {
+    "bench": "bench press", "benchpress": "bench press", "flat bench": "bench press",
+    "ohp": "overhead press", "shoulder press": "overhead press", "military press": "overhead press",
+    "squats": "squat", "back squat": "squat", "deadlifts": "deadlift", "rdl": "romanian deadlift",
+    "pull up": "pull-up", "pullups": "pull-up", "pull ups": "pull-up", "lat pull down": "lat pulldown",
+    "hip thrusts": "hip thrust", "leg presses": "leg press",
+}
+
+
+def lift_name(text: str) -> str:
+    """'Bench' -> 'bench press': one name per lift, so its history lines up."""
+    name = " ".join(text.lower().replace("the ", " ").split())
+    return LIFT_ALIASES.get(name, name)
+
+
+def estimated_max(weight: float, reps: int) -> float:
+    """Epley's one-rep max estimate: good enough to see progress between sessions."""
+    return weight if reps <= 1 else weight * (1 + reps / 30)
+
+
 # --- what still fits ---------------------------------------------------------
 
 

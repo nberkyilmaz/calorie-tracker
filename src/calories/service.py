@@ -561,6 +561,97 @@ class Tracker:
         )
         return Reply(f"Noted for {when:%b} {when.day}: {text.strip()}. It will show on the weight chart.", {"id": new_id})
 
+    # --- lifts ---------------------------------------------------------------------------
+
+    async def lift_goals(self) -> dict[str, float]:
+        try:
+            return {analytics.lift_name(k): float(v) for k, v in json.loads((await self.settings()).get("lift_goals") or "{}").items()}
+        except (ValueError, AttributeError):
+            return {}
+
+    async def log_lifts(self, items: list[dict[str, Any]], day: str | None = None) -> Reply:
+        when = await self.day(day)
+        names = [analytics.lift_name(str(item.get("exercise") or "")) for item in items]
+        if not items or not all(names):
+            return Reply("Each lift needs an exercise, reps and a weight.", error=True)
+        history = await self.store.all(
+            "SELECT exercise, reps, weight_lb FROM lifts WHERE deleted_at IS NULL AND exercise IN ("
+            + ", ".join("?" for _ in set(names)) + ")",
+            tuple(set(names)),
+        )
+        best = {}
+        for row in history:
+            value = analytics.estimated_max(row["weight_lb"], int(row["reps"]))
+            best[row["exercise"]] = max(best.get(row["exercise"], 0), value)
+        goals = await self.lift_goals()
+        statements, said, lines = [], [], []
+        for item, name in zip(items, names):
+            weight = float(item["weight"])
+            lb = weight * analytics.LB_PER_KG if str(item.get("unit") or "lb").lower().startswith("kg") else weight
+            reps, sets = int(item["reps"]), int(item.get("sets") or 1)
+            statements.append((
+                "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, note, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
+                (when.isoformat(), name, sets, reps, round(lb, 1), item.get("note")),
+            ))
+            line = f"{name} {sets} x {reps} at {lb:g} lb"
+            lines.append(line)
+            estimate = analytics.estimated_max(lb, reps)
+            text = f"{line}, estimated max {estimate:.0f}"
+            if name in best and estimate > best[name]:
+                text += f", a new best (was {best[name]:.0f})"
+            best[name] = max(best.get(name, 0), estimate)
+            if name in goals:
+                gap = goals[name] - best[name]
+                text += f"; {gap:.0f} lb from {goals[name]:g}" if gap > 0 else f"; past the {goals[name]:g} goal"
+            said.append(text)
+        gym = await one(
+            self.store,
+            "SELECT id, details FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY id LIMIT 1",
+            (when.isoformat(),),
+        )
+        detail = "Gym: " + "; ".join(lines)
+        if gym:
+            joined = (gym.get("details") + "\n" if gym.get("details") else "") + detail
+            statements.append(("UPDATE workouts SET details = ? WHERE id = ?", (joined, gym["id"])))
+        else:
+            statements.append((
+                "INSERT INTO workouts (date, summary, details, source) VALUES (?, ?, ?, 'voice')",
+                (when.isoformat(), "Gym: " + ", ".join(dict.fromkeys(names)), detail),
+            ))
+        await self.store.batch(statements)
+        return Reply("Logged " + "; ".join(said) + ".", {"date": when.isoformat(), "lifts": lines})
+
+    async def lift_progress(self, exercise: str | None = None) -> Reply:
+        rows = await self.store.all(
+            "SELECT date, exercise, sets, reps, weight_lb FROM lifts WHERE deleted_at IS NULL ORDER BY date, id"
+        )
+        wanted = analytics.lift_name(exercise) if exercise else None
+        goals = await self.lift_goals()
+        by_lift: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            if wanted and row["exercise"] != wanted:
+                continue
+            by_lift.setdefault(row["exercise"], []).append(row)
+        if not by_lift:
+            known = ", ".join(sorted({r["exercise"] for r in rows})) or "none yet"
+            return Reply(f"No sets logged{' for ' + wanted if wanted else ''}. Lifts so far: {known}.", {"lifts": {}})
+        parts, data = [], {}
+        for name, sets in by_lift.items():
+            top = max(sets, key=lambda r: analytics.estimated_max(r["weight_lb"], int(r["reps"])))
+            first, last = sets[0], sets[-1]
+            best = analytics.estimated_max(top["weight_lb"], int(top["reps"]))
+            text = f"{name}: best {top['weight_lb']:g} x {top['reps']} on {date.fromisoformat(top['date']):%b} {date.fromisoformat(top['date']).day}, estimated max {best:.0f}"
+            if first is not last:
+                change = analytics.estimated_max(last["weight_lb"], int(last["reps"])) - analytics.estimated_max(first["weight_lb"], int(first["reps"]))
+                text += f", {'up' if change >= 0 else 'down'} {abs(change):.0f} since the first session"
+            if name in goals:
+                gap = goals[name] - best
+                text += f"; {gap:.0f} lb to the {goals[name]:g} goal" if gap > 0 else f"; the {goals[name]:g} goal is reached"
+            parts.append(text + ".")
+            data[name] = {"best_weight": top["weight_lb"], "best_reps": top["reps"], "estimated_max": round(best, 1),
+                          "sessions": len({r["date"] for r in sets}), "goal": goals.get(name)}
+        return Reply(" ".join(parts), {"lifts": data})
+
     # --- fixing mistakes -----------------------------------------------------------
 
     async def _entry(self, entry_id: Any) -> dict[str, Any] | None:
