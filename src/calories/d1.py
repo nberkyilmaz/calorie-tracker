@@ -46,3 +46,13 @@ class D1Store:
     async def batch(self, statements: list[Statement]) -> None:
         if statements:
             await self.database.batch(to_js([self._prepare(sql, params) for sql, params in statements]))
+
+    async def many(self, queries: list[Statement]) -> list[list[dict[str, Any]]]:
+        """D1 runs a batch in one round trip, which is most of what a request costs."""
+        if not queries:
+            return []
+        results = await self.database.batch(to_js([self._prepare(sql, params) for sql, params in queries]))
+        return [
+            [{key: _python(value) for key, value in dict(row).items()} for row in result.results.to_py()]
+            for result in results
+        ]

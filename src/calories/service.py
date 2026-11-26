@@ -71,10 +71,18 @@ class Tracker:
 
     # --- basics --------------------------------------------------------------
 
+    async def _load(self) -> None:
+        """Settings and the food list, fetched together: nearly every tool needs both."""
+        settings, foods = await self.store.many([
+            ("SELECT key, value FROM settings", ()),
+            ("SELECT * FROM foods ORDER BY source = 'import' DESC, id", ()),
+        ])
+        self._settings = {row["key"]: row["value"] for row in settings}
+        self._foods = foods
+
     async def settings(self) -> dict[str, str]:
         if self._settings is None:
-            rows = await self.store.all("SELECT key, value FROM settings")
-            self._settings = {row["key"]: row["value"] for row in rows}
+            await self._load()
         return self._settings
 
     async def targets(self) -> Targets:
@@ -91,7 +99,7 @@ class Tracker:
 
     async def food_rows(self) -> list[dict[str, Any]]:
         if self._foods is None:
-            self._foods = await self.store.all("SELECT * FROM foods ORDER BY source = 'import' DESC, id")
+            await self._load()
         return self._foods
 
     async def food_objects(self) -> list[Food]:
@@ -103,9 +111,17 @@ class Tracker:
             (start.isoformat(), end.isoformat()),
         )
 
+    def _entries_query(self, start: date, end: date):
+        return (
+            "SELECT * FROM entries WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date, position, id",
+            (start.isoformat(), end.isoformat()),
+        )
+
     async def totals_between(self, start: date, end: date) -> dict[date, DayTotal]:
-        entries = await self.entries_between(start, end)
-        days = await self.store.all("SELECT * FROM days WHERE date BETWEEN ? AND ?", (start.isoformat(), end.isoformat()))
+        entries, days = await self.store.many([
+            self._entries_query(start, end),
+            ("SELECT * FROM days WHERE date BETWEEN ? AND ?", (start.isoformat(), end.isoformat())),
+        ])
         return analytics.day_totals(entries, days)
 
     async def morning_points(self) -> list[tuple[date, float]]:
@@ -120,8 +136,6 @@ class Tracker:
         when = await self.day(day)
         clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
         foods = await self.food_objects()
-        row = await one(self.store, "SELECT COALESCE(MAX(position), 0) AS n FROM entries WHERE date = ?", (when.isoformat(),))
-        position = int(row["n"]) if row else 0
         statements, said, problems, logged = [], [], [], []
         for item in items:
             text = str(item.get("food") or "").strip()
@@ -132,8 +146,6 @@ class Tracker:
             if isinstance(prepared, str):
                 problems.append(prepared)
                 continue
-            position += 1
-            prepared["position"] = position
             statements.append(self._insert_entry(when, clock, prepared))
             said.append(prepared["said"])
             logged.append(prepared)
@@ -233,17 +245,20 @@ class Tracker:
         return (
             "INSERT INTO entries (date, time, position, name, text, kcal, kcal_likely_low, kcal_likely_high, "
             "protein_g, fat_g, carbs_g, fibre_g, grams, ml_low, ml_high, count, food_id, place, note, source) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'voice')",
+            "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM entries WHERE date = ?), "
+            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'voice')",
             (
-                when.isoformat(), clock, e["position"], e["name"], e["text"], e["kcal"], e["kcal_likely_low"],
+                when.isoformat(), clock, when.isoformat(), e["name"], e["text"], e["kcal"], e["kcal_likely_low"],
                 e["kcal_likely_high"], e["protein_g"], e["fat_g"], e["carbs_g"], e["fibre_g"], e["grams"],
                 e["ml_low"], e["ml_high"], e["count"], e["food_id"], e["place"], e["note"],
             ),
         )
 
-    async def _day_line(self, when: date) -> dict[str, Any]:
+    async def _day_line(self, when: date, totals: dict[date, DayTotal] | None = None) -> dict[str, Any]:
         targets = await self.targets()
-        total = (await self.totals_between(when, when)).get(when, DayTotal(when))
+        if totals is None:
+            totals = await self.totals_between(when, when)
+        total = totals.get(when, DayTotal(when))
         today = await self.today()
         left = targets.kcal - total.kcal
         text = f"{day_name(when, today)}: {kcal_text(total.kcal)} of {kcal_text(targets.kcal)}, "
@@ -331,10 +346,13 @@ class Tracker:
 
     async def day_summary(self, day: str | None = None, detail: bool = False) -> Reply:
         when = await self.day(day)
-        line = await self._day_line(when)
-        entries = await self.entries_between(when, when)
-        workouts = await self.store.all("SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL", (when.isoformat(),))
-        weights = await self.store.all("SELECT * FROM weigh_ins WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),))
+        entries, day_rows, workouts, weights = await self.store.many([
+            self._entries_query(when, when),
+            ("SELECT * FROM days WHERE date = ?", (when.isoformat(),)),
+            ("SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL", (when.isoformat(),)),
+            ("SELECT * FROM weigh_ins WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),)),
+        ])
+        line = await self._day_line(when, analytics.day_totals(entries, day_rows))
         parts = [line["text"]]
         data = line["data"]
         if data["fat_g"] is not None or data["fibre_g"] is not None:

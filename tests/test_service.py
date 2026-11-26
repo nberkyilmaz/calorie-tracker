@@ -230,3 +230,12 @@ class VoiceDetailsTest(unittest.TestCase):
             short_note("Two big coffees (700 ml) may have raised the reading on Mar 2."),
             "Two big coffees may have raised the reading on Mar 2",
         )
+
+
+class PositionTest(unittest.TestCase):
+    def test_new_items_go_after_the_day_s_last(self):
+        store, tracker = fresh()
+        run(tracker.log_food([{"food": "Apple", "kcal": 95}, {"food": "Pear", "kcal": 100}]))
+        rows = run(store.all("SELECT name, position FROM entries WHERE date = '2026-03-03' ORDER BY position"))
+        self.assertEqual([r["position"] for r in rows], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual([r["name"] for r in rows[-2:]], ["Apple", "Pear"])

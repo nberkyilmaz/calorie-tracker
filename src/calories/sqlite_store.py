@@ -40,5 +40,8 @@ class SqliteStore:
             self.connection.rollback()
             raise
 
+    async def many(self, queries: list[Statement]) -> list[list[dict[str, Any]]]:
+        return [await self.all(sql, params) for sql, params in queries]
+
     def close(self) -> None:
         self.connection.close()

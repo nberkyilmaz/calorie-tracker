@@ -24,6 +24,10 @@ class Store(Protocol):
         """Run several statements as one transaction."""
         ...
 
+    async def many(self, queries: list[Statement]) -> list[list[dict[str, Any]]]:
+        """Several reads in one round trip; one list of rows per query."""
+        ...
+
 
 async def one(store: Store, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
     rows = await store.all(sql, params)
