@@ -1,7 +1,7 @@
 """Running the connector on this machine: over HTTP (with the dashboard) or over stdio.
 
-The HTTP server is the standard library's, one request at a time, which is plenty for one
-person and keeps the project free of packages.
+The HTTP server is the standard library's. Requests get a thread each (a browser opens
+connections it may not use for a while), and take turns at the database.
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ import mimetypes
 import os
 import secrets
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .mcp import handle_message
@@ -24,8 +25,9 @@ WEB = Path(__file__).resolve().parents[2] / "web"
 
 
 def serve(db: Path, port: int, token: str | None) -> int:
-    store = SqliteStore(db)
+    store = SqliteStore(db, threads=True)
     store.create_schema()
+    turn = threading.Lock()
     token = token or os.environ.get("CALORIES_TOKEN") or secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -35,9 +37,10 @@ def serve(db: Path, port: int, token: str | None) -> int:
             path = self.path.split("?")[0]
             if self.command == "GET" and not path.startswith(("/api/", "/mcp", "/health")):
                 return self._static(path)
-            status, headers, out = asyncio.run(
-                route(self.command, f"http://localhost{self.path}", self.headers.get, body, store, token)
-            )
+            with turn:
+                status, headers, out = asyncio.run(
+                    route(self.command, f"http://localhost{self.path}", self.headers.get, body, store, token)
+                )
             self._send(status, headers, out.encode("utf-8"))
 
         def _static(self, path: str) -> None:
@@ -60,7 +63,7 @@ def serve(db: Path, port: int, token: str | None) -> int:
         def log_message(self, fmt: str, *args) -> None:  # keep the token out of the terminal
             sys.stderr.write(f"{self.command} {self.path.split('/mcp/')[0]} {args[1] if len(args) > 1 else ''}\n")
 
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"Dashboard  http://127.0.0.1:{port}/#token={token}")
     print(f"Connector  http://127.0.0.1:{port}/mcp/{token}")
     try:

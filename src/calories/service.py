@@ -5,6 +5,7 @@ text meant to be read aloud, and the same answer as data.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
@@ -742,6 +743,13 @@ def describe_food(food: Food) -> str:
     return text + "."
 
 
+def short_note(text: str, limit: int = 80) -> str:
+    """A note short enough to say: no brackets, the first clause, no trailing full stop."""
+    plain = " ".join(re.sub(r"\([^)]*\)", "", text).split())
+    first = plain.split(";")[0].strip().rstrip(".")
+    return first if len(first) <= limit else first[: limit - 3].rstrip() + "..."
+
+
 def week_data(week: analytics.Week) -> dict[str, Any]:
     return {
         "start": week.start.isoformat(),
@@ -808,7 +816,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
     if week.workouts:
         parts.append(f"{len(week.workouts)} workouts: " + "; ".join(w["summary"] for w in week.workouts) + ".")
     if week.events:
-        parts.append("Notes: " + "; ".join(e["text"] for e in week.events) + ".")
+        parts.append("Notes: " + "; ".join(short_note(e["text"]) for e in week.events) + ".")
     if week.goal:
         parts.append(f"At this rate the goal comes around {week.goal:%b} {week.goal.day}.")
     return " ".join(parts)

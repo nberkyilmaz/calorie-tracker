@@ -7,6 +7,7 @@ the way the label gives them, and works out what any other amount should come to
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .text import NUMBER, split_top_level, to_number
@@ -202,8 +203,14 @@ def singular(word: str) -> str:
     return word
 
 
+def plain(text: str) -> str:
+    """Lower case, without accents: speech-to-text writes 'Liberte' as often as 'Liberté'."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).replace("ı", "i")
+
+
 def words(text: str) -> list[str]:
-    text = re.sub(r"\([^)]*\)", " ", text.lower())
+    text = re.sub(r"\([^)]*\)", " ", plain(text))
     out = []
     for word in WORD.findall(text):
         word = singular(word)

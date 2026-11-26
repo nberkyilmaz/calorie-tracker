@@ -1,3 +1,111 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Calorie tracker</title></head>
-<body><p>Calorie tracker. The dashboard is on its way.</p></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#2a78d6">
+  <title>Calorie tracker</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <section class="login card" id="login" hidden>
+      <h1>Calorie tracker</h1>
+      <p>Paste your token to see your log. It stays on this device.</p>
+      <form id="login-form">
+        <label class="sr-only" for="token">Token</label>
+        <input type="password" id="token" autocomplete="off" required>
+        <button class="primary" type="submit">Open</button>
+      </form>
+      <p class="reply error" id="login-error"></p>
+    </section>
+
+    <div id="dashboard" hidden>
+      <header class="top">
+        <h1>Calorie tracker</h1>
+        <span class="when" id="when"></span>
+      </header>
+
+      <div class="grid">
+        <section class="card" aria-labelledby="today-title">
+          <h2 id="today-title">Today</h2>
+          <div class="hero"><span class="value" id="today-kcal">0</span><span class="of" id="today-of"></span></div>
+          <div class="meter" id="today-meter" role="meter" aria-label="Calories against today's target"><span></span></div>
+          <div class="meter-note" id="today-note"></div>
+          <div class="tiles" id="today-tiles"></div>
+          <ul class="items" id="today-items"></ul>
+        </section>
+
+        <section class="card" aria-labelledby="log-title">
+          <h2 id="log-title">Log food</h2>
+          <p class="sub">Type it the way you'd say it. Leave the calories out for anything in your food list and the label is used: <em>Sukkary dates, 3</em> or <em>Apple: 95</em>.</p>
+          <form class="log" id="log-form">
+            <label class="sr-only" for="log-input">Food</label>
+            <input type="text" id="log-input" placeholder="Liberté Greek yoghurt, 150 g" autocomplete="off">
+            <button class="primary" type="submit">Log</button>
+          </form>
+          <div class="reply" id="log-reply" aria-live="polite"></div>
+        </section>
+
+        <div class="grid two">
+          <section class="card" aria-labelledby="weight-title">
+            <h2 id="weight-title">Weight</h2>
+            <p class="sub" id="weight-sub"></p>
+            <div class="chart" id="weight-chart"></div>
+            <div class="legend" id="weight-legend"></div>
+            <details class="table"><summary>Table</summary><table id="weight-table"></table></details>
+          </section>
+
+          <section class="card" aria-labelledby="kcal-title">
+            <h2 id="kcal-title">Calories, last four weeks</h2>
+            <p class="sub" id="kcal-sub"></p>
+            <div class="chart" id="kcal-chart"></div>
+            <div class="legend" id="kcal-legend"></div>
+            <details class="table"><summary>Table</summary><table id="kcal-table"></table></details>
+          </section>
+        </div>
+
+        <div class="grid two">
+          <section class="card week" aria-labelledby="week-title">
+            <h2 id="week-title">This week</h2>
+            <div id="week"></div>
+            <h2 style="margin-top:14px">Last week</h2>
+            <div id="last-week"></div>
+          </section>
+
+          <section class="card" aria-labelledby="sources-title">
+            <h2 id="sources-title">Where the calories went</h2>
+            <p class="sub">Last 60 days, grouped by food.</p>
+            <div class="sources" id="sources"></div>
+          </section>
+        </div>
+
+        <div class="grid two">
+          <section class="card foods" aria-labelledby="foods-title">
+            <h2 id="foods-title">Your foods</h2>
+            <p class="sub">Labels you read out, and your rules of thumb. Add one by voice: "save this label".</p>
+            <label class="sr-only" for="food-filter">Filter foods</label>
+            <input type="search" id="food-filter" placeholder="Filter">
+            <ul id="foods"></ul>
+          </section>
+
+          <section class="card checks" aria-labelledby="checks-title">
+            <h2 id="checks-title">Last import's checks</h2>
+            <ul id="checks" style="padding-left:0;list-style:none;margin:0"></ul>
+          </section>
+        </div>
+      </div>
+
+      <footer>
+        <span id="updated"></span>
+        <button class="link" id="refresh" type="button">Refresh</button>
+        <button class="link" id="forget" type="button">Forget the token on this device</button>
+      </footer>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

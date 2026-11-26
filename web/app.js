@@ -1,0 +1,563 @@
+// The dashboard: one fetch of /api/overview, drawn with plain SVG.
+// Every label that comes from the log goes in with textContent, never innerHTML.
+"use strict";
+
+const NS = "http://www.w3.org/2000/svg";
+const KEY = "calorie-tracker-token";
+const $ = (id) => document.getElementById(id);
+let data = null;
+
+// --- token -------------------------------------------------------------------
+
+function readToken() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const fromHash = hash.get("token");
+  if (fromHash) {
+    try { localStorage.setItem(KEY, fromHash); } catch (e) { /* private mode: use it for this visit */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    return fromHash;
+  }
+  try { return localStorage.getItem(KEY); } catch (e) { return null; }
+}
+
+let token = readToken();
+
+function showLogin(message) {
+  $("dashboard").hidden = true;
+  $("login").hidden = false;
+  $("login-error").textContent = message || "";
+}
+
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  token = $("token").value.trim();
+  try { localStorage.setItem(KEY, token); } catch (e) { /* keep it in memory */ }
+  load();
+});
+
+$("forget").addEventListener("click", () => {
+  try { localStorage.removeItem(KEY); } catch (e) { /* nothing stored */ }
+  token = null;
+  showLogin("Forgotten on this device.");
+});
+
+$("refresh").addEventListener("click", () => load());
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(options.headers || {}) },
+  });
+  if (response.status === 401) throw new Error("token");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+async function load() {
+  if (!token) return showLogin();
+  document.body.classList.add("loading");
+  try {
+    data = await api("/api/overview");
+    $("login").hidden = true;
+    $("dashboard").hidden = false;
+    render();
+  } catch (error) {
+    if (error.message === "token") showLogin("That token didn't work.");
+    else $("updated").textContent = `Couldn't refresh (${error.message}).`;
+  } finally {
+    document.body.classList.remove("loading");
+  }
+}
+
+// --- helpers -----------------------------------------------------------------
+
+const fmt = (n) => (n == null ? "–" : Math.round(n).toLocaleString("en-CA"));
+const fmt1 = (n) => (n == null ? "–" : n.toFixed(1));
+const parseDay = (s) => new Date(`${s}T12:00:00`);
+const dayLabel = (s, opts = { weekday: "short", month: "short", day: "numeric" }) =>
+  parseDay(s).toLocaleDateString("en-CA", opts);
+const addDays = (s, n) => {
+  const d = parseDay(s);
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+function svg(tag, attrs = {}, parent = null) {
+  const node = document.createElementNS(NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function text(parent, x, y, value, cls, anchor = "start") {
+  const node = svg("text", { x, y, class: cls, "text-anchor": anchor }, parent);
+  node.textContent = value;
+  return node;
+}
+
+function niceTicks(min, max, count = 4) {
+  const span = max - min || 1;
+  const raw = span / count;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) || raw;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+
+// A bar with a 4px rounded top and a square foot on the baseline.
+function columnPath(x, y, w, h) {
+  const r = Math.min(4, w / 2, h);
+  return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
+}
+
+function tooltip(container) {
+  let tip = container.querySelector(".tooltip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.className = "tooltip";
+    tip.hidden = true;
+    container.appendChild(tip);
+  }
+  return {
+    show(x, y, build) {
+      tip.replaceChildren();
+      build(tip);
+      tip.hidden = false;
+      const width = container.clientWidth;
+      const left = Math.min(Math.max(0, x + 12), width - tip.offsetWidth);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${Math.max(0, y - tip.offsetHeight - 8)}px`;
+    },
+    hide() { tip.hidden = true; },
+  };
+}
+
+function tipRow(tip, color, value, label) {
+  const row = document.createElement("div");
+  row.className = "t-row";
+  if (color) {
+    const key = document.createElement("span");
+    key.className = "t-key";
+    key.style.background = color;
+    row.appendChild(key);
+  }
+  const strong = document.createElement("strong");
+  strong.textContent = value;
+  row.appendChild(strong);
+  const span = document.createElement("span");
+  span.textContent = label;
+  row.appendChild(span);
+  tip.appendChild(row);
+}
+
+function tipLine(tip, cls, value) {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.textContent = value;
+  tip.appendChild(div);
+}
+
+function legend(container, keys) {
+  container.replaceChildren();
+  for (const [kind, color, label] of keys) {
+    const key = document.createElement("span");
+    key.className = "key";
+    const mark = document.createElement("span");
+    mark.className = kind;
+    if (color) mark.style.background = color;
+    key.append(mark, document.createTextNode(label));
+    container.appendChild(key);
+  }
+}
+
+function table(node, head, rows) {
+  node.replaceChildren();
+  const tr = node.insertRow();
+  head.forEach(([label, numeric]) => {
+    const th = document.createElement("th");
+    th.textContent = label;
+    if (numeric) th.className = "num";
+    tr.appendChild(th);
+  });
+  rows.forEach((row) => {
+    const r = node.insertRow();
+    row.forEach((value, i) => {
+      const td = r.insertCell();
+      td.textContent = value;
+      if (head[i][1]) td.className = "num";
+    });
+  });
+}
+
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// --- sections ----------------------------------------------------------------
+
+function render() {
+  const today = data.days.find((d) => d.date === data.today) || { kcal: 0, entries: 0 };
+  const target = data.targets.kcal;
+  $("when").textContent = dayLabel(data.today, { weekday: "long", month: "long", day: "numeric" });
+  $("updated").textContent = `Updated ${new Date().toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" })}`;
+
+  $("today-kcal").textContent = fmt(today.kcal);
+  const left = target - today.kcal;
+  $("today-of").textContent = `of ${fmt(target)} kcal · ${left >= 0 ? `${fmt(left)} left` : `${fmt(-left)} over`}`;
+  const meter = $("today-meter");
+  meter.classList.toggle("over", left < 0);
+  meter.firstElementChild.style.width = `${Math.min(100, (today.kcal / target) * 100)}%`;
+  meter.setAttribute("aria-valuenow", today.kcal);
+  meter.setAttribute("aria-valuemax", target);
+  $("today-note").textContent =
+    today.likely_low != null && (today.likely_low !== today.kcal || today.likely_high !== today.kcal)
+      ? `Likely ${fmt(today.likely_low)} to ${fmt(today.likely_high)}; the total uses the rounded-up numbers.`
+      : "Estimates are rounded up; exercise is not eaten back.";
+
+  const t = data.targets;
+  const tiles = [
+    ["Protein", today.protein_g != null ? `${fmt(today.protein_g)} g` : "–", t.protein_low ? `target ${fmt(t.protein_low)} to ${fmt(t.protein_high)} g` : ""],
+    ["Fat", today.fat_g != null ? `${fmt(today.fat_g)} g` : "–", ""],
+    ["Carbs", today.carbs_g != null ? `${fmt(today.carbs_g)} g` : "–", ""],
+    ["Fibre", today.fibre_g != null ? `${fmt(today.fibre_g)} g` : "–", "aim for 30 g"],
+  ];
+  $("today-tiles").replaceChildren(
+    ...tiles.map(([label, value, note]) => {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      for (const [cls, content] of [["label", label], ["value", value], ["note", note]]) {
+        const div = document.createElement("div");
+        div.className = cls;
+        div.textContent = content;
+        tile.appendChild(div);
+      }
+      return tile;
+    }),
+  );
+
+  const list = $("today-items");
+  list.replaceChildren();
+  if (!data.today_items.length) {
+    const li = document.createElement("li");
+    li.textContent = "Nothing logged yet today.";
+    li.style.gridTemplateColumns = "1fr";
+    list.appendChild(li);
+  }
+  for (const item of data.today_items) {
+    const li = document.createElement("li");
+    const time = document.createElement("span");
+    time.className = "time";
+    time.textContent = item.time || "";
+    const name = document.createElement("span");
+    name.textContent = item.text;
+    const kcal = document.createElement("span");
+    kcal.className = "kcal";
+    kcal.textContent = fmt(item.kcal);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${item.text}`);
+    remove.addEventListener("click", () => runTool("remove_entry", { entry_id: String(item.id) }));
+    li.append(time, name, kcal, remove);
+    list.appendChild(li);
+  }
+
+  drawWeight();
+  drawCalories();
+  drawWeek();
+  drawSources();
+  drawFoods();
+  drawChecks();
+}
+
+function drawWeek() {
+  const fill = (node, week) => {
+    node.replaceChildren();
+    const p = document.createElement("p");
+    p.textContent = week.text;
+    node.appendChild(p);
+    if (week.stalled === true) {
+      const notice = document.createElement("p");
+      notice.className = "notice";
+      notice.textContent = "No drop in the weekly average for two weeks: by your rule, trim 100 to 200 kcal.";
+      node.appendChild(notice);
+    }
+  };
+  fill($("week"), data.week);
+  fill($("last-week"), data.last_week);
+}
+
+function drawSources() {
+  const node = $("sources");
+  node.replaceChildren();
+  const top = data.sources.slice(0, 8);
+  const max = Math.max(1, ...top.map((s) => s.kcal));
+  const total = data.sources.reduce((sum, s) => sum + s.kcal, 0) || 1;
+  for (const source of top) {
+    const row = document.createElement("div");
+    row.className = "source";
+    const name = document.createElement("div");
+    name.className = "name";
+    const a = document.createElement("span");
+    a.textContent = source.name;
+    const b = document.createElement("span");
+    b.textContent = `${fmt(source.kcal)} kcal · ${Math.round((source.kcal / total) * 100)}% · ${source.days} day${source.days === 1 ? "" : "s"}`;
+    name.append(a, b);
+    const track = document.createElement("div");
+    track.className = "bar-track";
+    const bar = document.createElement("div");
+    bar.className = "bar-fill";
+    bar.style.width = `${(source.kcal / max) * 100}%`;
+    track.appendChild(bar);
+    row.append(name, track);
+    node.appendChild(row);
+  }
+  if (!top.length) node.textContent = "Nothing logged yet.";
+}
+
+function drawFoods() {
+  const filter = $("food-filter");
+  const paint = () => {
+    const wanted = filter.value.trim().toLowerCase();
+    const node = $("foods");
+    node.replaceChildren();
+    for (const food of data.foods.filter((f) => !wanted || f.name.toLowerCase().includes(wanted))) {
+      const li = document.createElement("li");
+      li.textContent = food.text;
+      node.appendChild(li);
+    }
+  };
+  filter.oninput = paint;
+  paint();
+}
+
+function drawChecks() {
+  const node = $("checks");
+  node.replaceChildren();
+  const seen = new Set();
+  for (const check of data.checks) {
+    const key = `${check.check_name}|${check.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      const li = document.createElement("li");
+      const level = document.createElement("span");
+      level.className = `level ${check.level}`;
+      level.textContent = check.level;
+      li.append(level, document.createTextNode(check.message));
+      node.appendChild(li);
+    }
+    if (check.item) {
+      const li = document.createElement("li");
+      li.style.paddingLeft = "36px";
+      li.style.color = "var(--ink-2)";
+      li.textContent = check.item;
+      node.appendChild(li);
+    }
+  }
+  if (!data.checks.length) node.textContent = "No import yet.";
+}
+
+// --- weight chart ----------------------------------------------------------------
+
+function drawWeight() {
+  const container = $("weight-chart");
+  container.replaceChildren();
+  const w = data.weights;
+  const points = w.points.map(([d, lb]) => ({ d, lb }));
+  const rolling = new Map(w.rolling.map(([d, lb]) => [d, lb]));
+  const goalLb = data.targets.goal_kg ? data.targets.goal_kg * 2.20462 : null;
+  const last = points[points.length - 1];
+  $("weight-sub").textContent = last
+    ? `Morning weigh-ins. 7-day average ${fmt1(rolling.get(last.d))} lb` +
+      (goalLb ? `; goal ${fmt(goalLb)} lb, ${fmt1(rolling.get(last.d) - goalLb)} to go.` : ".")
+    : "No morning weigh-ins yet.";
+  legend($("weight-legend"), [["dot", css("--series-1"), "Morning weigh-in"], ["line", css("--series-2"), "7-day average"], ["dot", css("--muted"), "Note (creatine, salty meal...)"]]);
+  table($("weight-table"), [["Date", false], ["Weigh-in (lb)", true], ["7-day average", true]],
+    points.map((p) => [dayLabel(p.d), fmt1(p.lb), fmt1(rolling.get(p.d))]));
+  if (!points.length) return;
+
+  const width = Math.max(280, container.clientWidth);
+  const height = 220;
+  const m = { left: 40, right: 44, top: 22, bottom: 24 };
+  const first = points[0].d;
+  const end = data.today > last.d ? data.today : last.d;
+  const days = Math.max(6, (parseDay(end) - parseDay(first)) / 864e5);
+  const lbs = points.map((p) => p.lb);
+  const lo = Math.floor(Math.min(...lbs) - 0.5);
+  const hi = Math.ceil(Math.max(...lbs) + 0.5);
+  const x = (d) => m.left + ((parseDay(d) - parseDay(first)) / 864e5 / days) * (width - m.left - m.right);
+  const y = (lb) => m.top + (1 - (lb - lo) / (hi - lo)) * (height - m.top - m.bottom);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Morning weight and its 7-day average" }, container);
+
+  for (const tick of niceTicks(lo, hi, 4)) {
+    svg("line", { x1: m.left, x2: width - m.right, y1: y(tick), y2: y(tick), class: "grid-line" }, root);
+    text(root, m.left - 6, y(tick) + 4, String(tick), "axis-label", "end");
+  }
+  const ticksX = Math.min(5, Math.floor(days) + 1);
+  for (let i = 0; i < ticksX; i += 1) {
+    const d = addDays(first, Math.round((i * days) / Math.max(1, ticksX - 1)));
+    text(root, x(d), height - 6, dayLabel(d, { month: "short", day: "numeric" }), "axis-label", "middle");
+  }
+
+  const avg = points.filter((p) => rolling.has(p.d)).map((p) => [x(p.d), y(rolling.get(p.d))]);
+  if (avg.length > 1) {
+    svg("polyline", { points: avg.map((p) => p.join(",")).join(" "), fill: "none", stroke: css("--series-2"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, root);
+  }
+  for (const p of points) {
+    svg("circle", { cx: x(p.d), cy: y(p.lb), r: 4.5, fill: css("--series-1"), stroke: css("--surface"), "stroke-width": 2 }, root);
+  }
+  const lastAvg = rolling.get(last.d);
+  if (lastAvg != null) text(root, x(last.d) + 8, y(lastAvg) + 4, fmt1(lastAvg), "label");
+
+  // Notes along the top: things that move the scale.
+  const notes = [...data.events.map((e) => ({ d: e.date, text: e.text })), ...data.salty_days.map((d) => ({ d, text: "Salty food" }))]
+    .filter((n) => n.d >= first && n.d <= end);
+  const byDay = new Map();
+  for (const n of notes) byDay.set(n.d, [...(byDay.get(n.d) || []), n.text]);
+  for (const [d] of byDay) svg("circle", { cx: x(d), cy: 8, r: 4, class: "event" }, root);
+
+  const cross = svg("line", { y1: m.top - 8, y2: height - m.bottom, class: "crosshair", visibility: "hidden" }, root);
+  const tip = tooltip(container);
+  const hit = svg("rect", { x: m.left, y: 0, width: width - m.left - m.right, height, class: "hit", tabindex: 0 }, root);
+  const dates = [...new Set([...points.map((p) => p.d), ...byDay.keys()])].sort();
+  const show = (d) => {
+    const px = x(d);
+    cross.setAttribute("x1", px);
+    cross.setAttribute("x2", px);
+    cross.setAttribute("visibility", "visible");
+    const scale = container.clientWidth / width;
+    tip.show(px * scale, m.top * scale + 20, (t) => {
+      tipLine(t, "t-date", dayLabel(d));
+      const point = points.find((p) => p.d === d);
+      if (point) tipRow(t, css("--series-1"), `${fmt1(point.lb)} lb`, "weigh-in");
+      if (rolling.has(d)) tipRow(t, css("--series-2"), `${fmt1(rolling.get(d))} lb`, "7-day average");
+      for (const note of byDay.get(d) || []) tipLine(t, "t-note", note.length > 120 ? `${note.slice(0, 117)}...` : note);
+    });
+  };
+  const nearest = (clientX) => {
+    const box = root.getBoundingClientRect();
+    const px = ((clientX - box.left) / box.width) * width;
+    return dates.reduce((best, d) => (Math.abs(x(d) - px) < Math.abs(x(best) - px) ? d : best), dates[0]);
+  };
+  hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
+  hit.addEventListener("pointerleave", () => { tip.hide(); cross.setAttribute("visibility", "hidden"); });
+  let focusIndex = dates.length - 1;
+  hit.addEventListener("focus", () => show(dates[focusIndex]));
+  hit.addEventListener("blur", () => { tip.hide(); cross.setAttribute("visibility", "hidden"); });
+  hit.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") focusIndex = Math.max(0, focusIndex - 1);
+    else if (e.key === "ArrowRight") focusIndex = Math.min(dates.length - 1, focusIndex + 1);
+    else return;
+    e.preventDefault();
+    show(dates[focusIndex]);
+  });
+}
+
+// --- calories chart ----------------------------------------------------------------
+
+function drawCalories() {
+  const container = $("kcal-chart");
+  container.replaceChildren();
+  const target = data.targets.kcal;
+  const byDay = new Map(data.days.map((d) => [d.date, d]));
+  const days = [];
+  for (let i = 27; i >= 0; i -= 1) days.push(addDays(data.today, -i));
+  const logged = days.filter((d) => byDay.get(d)?.entries);
+  const avg = logged.length ? logged.reduce((s, d) => s + byDay.get(d).kcal, 0) / logged.length : null;
+  $("kcal-sub").textContent = logged.length
+    ? `${logged.length} days logged, averaging ${fmt(avg)} against ${fmt(target)}.`
+    : "Nothing logged in the last four weeks.";
+  legend($("kcal-legend"), [["swatch", css("--series-1"), "Logged (estimates rounded up)"], ["tick", null, "Likely range"]]);
+  table($("kcal-table"), [["Date", false], ["Logged", true], ["Likely", true], ["Protein (g)", true]],
+    logged.map((d) => {
+      const r = byDay.get(d);
+      return [dayLabel(d), fmt(r.kcal), r.likely_low === r.likely_high ? fmt(r.likely_low) : `${fmt(r.likely_low)}–${fmt(r.likely_high)}`, fmt(r.protein_g)];
+    }));
+
+  const width = Math.max(280, container.clientWidth);
+  const height = 220;
+  const m = { left: 40, right: 12, top: 16, bottom: 24 };
+  const max = Math.max(target * 1.2, ...logged.map((d) => byDay.get(d).kcal));
+  const ticks = niceTicks(0, max, 4);
+  const top = ticks[ticks.length - 1];
+  const band = (width - m.left - m.right) / days.length;
+  const barW = Math.min(24, Math.max(3, band - 2));
+  const y = (v) => m.top + (1 - v / top) * (height - m.top - m.bottom);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Calories per day against the target" }, container);
+  for (const tick of ticks) {
+    svg("line", { x1: m.left, x2: width - m.right, y1: y(tick), y2: y(tick), class: tick === 0 ? "base-line" : "grid-line" }, root);
+    text(root, m.left - 6, y(tick) + 4, tick >= 1000 ? `${tick / 1000}K` : String(tick), "axis-label", "end");
+  }
+  days.forEach((d, i) => {
+    if (i % 7 === 0 || i === days.length - 1) {
+      text(root, m.left + band * i + band / 2, height - 6, dayLabel(d, { month: "short", day: "numeric" }), "axis-label", "middle");
+    }
+  });
+  const tip = tooltip(container);
+  days.forEach((d, i) => {
+    const r = byDay.get(d);
+    if (!r || !r.entries) return;
+    const cx = m.left + band * i + band / 2;
+    const h = y(0) - y(r.kcal);
+    const bar = svg("path", { d: columnPath(cx - barW / 2, y(r.kcal), barW, h), fill: css("--series-1"), class: "bar" }, root);
+    if (r.likely_low !== r.kcal || r.likely_high !== r.kcal) {
+      svg("line", { x1: cx, x2: cx, y1: y(r.likely_high), y2: y(r.likely_low), stroke: css("--ink-2"), "stroke-width": 2, "stroke-linecap": "round" }, root);
+    }
+    const hit = svg("rect", { x: m.left + band * i, y: m.top, width: band, height: height - m.top - m.bottom, class: "hit", tabindex: 0, "aria-label": `${dayLabel(d)}: ${fmt(r.kcal)} kcal` }, root);
+    const show = () => {
+      bar.classList.add("active");
+      const scale = container.clientWidth / width;
+      tip.show(cx * scale, y(r.kcal) * scale, (t) => {
+        tipLine(t, "t-date", dayLabel(d));
+        tipRow(t, css("--series-1"), fmt(r.kcal), "logged");
+        if (r.likely_low !== r.kcal || r.likely_high !== r.kcal) tipRow(t, css("--ink-2"), `${fmt(r.likely_low)}–${fmt(r.likely_high)}`, "likely");
+        if (r.protein_g != null) tipRow(t, null, `${fmt(r.protein_g)} g`, "protein");
+      });
+    };
+    const hide = () => { bar.classList.remove("active"); tip.hide(); };
+    hit.addEventListener("pointerenter", show);
+    hit.addEventListener("pointerleave", hide);
+    hit.addEventListener("focus", show);
+    hit.addEventListener("blur", hide);
+  });
+  // The target, drawn last so it reads over the bars, labelled once at the right.
+  svg("line", { x1: m.left, x2: width - m.right, y1: y(target), y2: y(target), class: "ref-line" }, root);
+  text(root, width - m.right, y(target) - 6, `Target ${fmt(target)}`, "label", "end");
+}
+
+// --- logging from the page --------------------------------------------------------
+
+async function runTool(name, args) {
+  const reply = $("log-reply");
+  reply.classList.remove("error");
+  reply.textContent = "…";
+  try {
+    const result = await api("/api/tool", { method: "POST", body: JSON.stringify({ name, arguments: args }) });
+    reply.textContent = result.text;
+    reply.classList.toggle("error", !!result.error);
+    await load();
+  } catch (error) {
+    reply.textContent = error.message === "token" ? "The token stopped working." : `Couldn't reach the tracker (${error.message}).`;
+    reply.classList.add("error");
+  }
+}
+
+$("log-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = $("log-input");
+  const raw = input.value.trim();
+  if (!raw) return;
+  // "Apple: 95" or "Apple 95 kcal" carries its own calories; "Sukkary dates, 3" is a count,
+  // left to the label.
+  const match = raw.match(/^(.*?):\s*(\d+(?:\.\d+)?)\s*(?:kcal|cal)?$/i) || raw.match(/^(.*?)\s+(\d+(?:\.\d+)?)\s*(?:kcal|cal)$/i);
+  const item = match ? { food: match[1].trim(), kcal: Number(match[2]) } : { food: raw };
+  input.value = "";
+  runTool("log_food", { items: [item] });
+});
+
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => data && (drawWeight(), drawCalories()), 150);
+});
+
+load();
