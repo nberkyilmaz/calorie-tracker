@@ -8,6 +8,8 @@ Done:
 - The Worker on D1, behind a token; the dashboard.
 - Reads batched into single D1 round trips (about 0.2 s a tool once warm).
 - The evening nudge, built and off by default.
+- Markdown export that the importer reads back to the same totals.
+- Restaurant memory, amounts said as words, gym sets toward the lift goals.
 
 Next:
 
@@ -17,8 +19,8 @@ Next:
   been tried end to end yet).
 - **Evals for the food parser.** The imported days are weighed, hand-checked entries: a test
   set for how far a model's estimate for "half a 572 g shawarma wrap with sauce" lands from
-  the owner's number. Grows every day something is logged.
-- **Restaurant memory.** Dishes saved with their place, so "the usual at Kabob House" is one
-  sentence and is counted the same way every time.
-- **Gym progress.** Lifts parsed from the workout details, with the bench press goal.
+  the owner's number. Grows every day something is logged. Needs an API key and an agreed
+  budget before it runs, since every run spends money.
+- **Lifts in the export.** Sets are kept in the export as workout lines; importing them back
+  into the lifts table would make the round trip complete for the gym too.
 - **OAuth** instead of a token in the URL, if the connector is ever shared.

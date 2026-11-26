@@ -5,9 +5,9 @@
 | Module | What it does |
 | --- | --- |
 | `src/worker.py` | The Cloudflare Worker's entry: hands each request to `web.route` with a D1 store |
-| `calories/web.py` | Routes: `/mcp/<token>` (or `/mcp` with a Bearer token), `/api/overview`, `/api/tool`, `/health` |
+| `calories/web.py` | Routes: `/mcp/<token>` (or `/mcp` with a Bearer token), `/api/overview`, `/api/tool`, `/api/export`, `/api/nudge`, `/health` |
 | `calories/mcp.py` | JSON-RPC 2.0 and the MCP methods: `initialize`, `tools/list`, `tools/call`, `ping`, notifications |
-| `calories/tools.py` | The 17 tool definitions, written for a model hearing speech, and their argument checks |
+| `calories/tools.py` | The 19 tool definitions, written for a model hearing speech, and their argument checks |
 | `calories/service.py` | `Tracker`: every operation, each returning a `Reply` (speakable text plus data) |
 | `calories/analytics.py` | Pure functions: day totals, weight trend, weekly review, maintenance, sources, what fits |
 | `calories/foods.py` | Reading labels and rules of thumb; matching what was said to a food |
@@ -15,6 +15,7 @@
 | `calories/store.py` | The `Store` interface (`all`, `run`, `batch`) and SQL rendering for seed files |
 | `calories/sqlite_store.py`, `d1.py` | The two stores |
 | `calories/parse.py`, `importer.py`, `checks.py` | Reading and checking an exported Markdown log |
+| `calories/export.py` | The whole log back out as Markdown, in the shape the importer reads |
 | `calories/local.py` | The local HTTP server (with the dashboard) and the stdio transport |
 | `web/` | The dashboard: `index.html`, `app.js`, `style.css`, served as Workers static assets |
 

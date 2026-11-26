@@ -20,7 +20,7 @@ left for the day.
 
 ```mermaid
 flowchart LR
-  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(17 tools)" --> worker
+  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(19 tools)" --> worker
   dash["Dashboard (phone or laptop)"] -- "/api, Bearer token" --> worker
   subgraph cf["Cloudflare, free plan"]
     worker["Python Worker<br/>src/worker.py"] --> d1[("D1 (SQLite)")]
@@ -44,7 +44,8 @@ flowchart LR
   weekly review, where the calories went, and the food list.
 - **The importer** (`parse.py`, `importer.py`, `checks.py`) reads the Markdown log a chat
   exports, checks it (every day adds up, the summary agrees with the detail, weekdays match
-  dates, no entry under its own label) and turns it into rows.
+  dates, no entry under its own label) and turns it into rows. **The exporter** (`export.py`)
+  writes the log back out in the same shape, and the importer reads it back to the same totals.
 
 ## What you can say
 
@@ -60,6 +61,8 @@ flowchart LR
 | "168.6 this morning" | `log_weight`, with the 7-day average against last week |
 | "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
 | "The message for my friend" | the end-of-day totals in your exact format |
+| "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
+| "The usual at Kabob House" | the dish saved with that place, counted the same way every time |
 
 The full list, and what is left to the model versus the server, is in [docs/voice.md](docs/voice.md).
 
@@ -68,10 +71,11 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 103 tests
+python -m unittest discover -s tests -t .            # 117 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py serve                                  # the connector and the dashboard on localhost
 python cli.py stdio                                  # the connector for a local MCP client
+python cli.py export                                 # the whole log as Markdown
 ```
 
 Deploying your own (a D1 database, a secret, `wrangler deploy`, adding the connector) is
