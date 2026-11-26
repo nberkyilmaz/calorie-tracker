@@ -43,6 +43,16 @@ $("forget").addEventListener("click", () => {
 
 $("refresh").addEventListener("click", () => load());
 
+$("download").addEventListener("click", async () => {
+  const response = await fetch("/api/export", { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = `calorie-log-${data ? data.today : "export"}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,

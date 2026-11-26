@@ -2,6 +2,7 @@
 
     POST /mcp/<token>     the connector (Streamable HTTP; the token can also come as a Bearer header on /mcp)
     GET  /api/overview    everything the dashboard draws          (Bearer token)
+    GET  /api/export      the whole log as Markdown, readable and importable again (Bearer token)
     GET  /api/nudge       the evening note, as the 9 pm push would send it (Bearer token)
     POST /api/tool        run one tool by name, from the dashboard (Bearer token)
     GET  /health          is it up
@@ -17,6 +18,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from . import tools
+from .export import export_markdown
 from .mcp import handle_post
 from .service import Tracker
 from .store import Store
@@ -65,6 +67,14 @@ async def route(method: str, url: str, header: Header, body: str, store: Store, 
         tracker = Tracker(store, now)
         if path == "/api/overview" and method == "GET":
             return _json(200, await tracker.overview())
+        if path == "/api/export" and method == "GET":
+            text = await export_markdown(tracker)
+            stamp = (await tracker.today()).isoformat()
+            return 200, {
+                "content-type": "text/markdown; charset=utf-8",
+                "content-disposition": f'attachment; filename="calorie-log-{stamp}.md"',
+                "cache-control": "no-store",
+            }, text
         if path == "/api/nudge" and method == "GET":
             note = await tracker.evening_note()
             return _json(200, {"text": note.text, "due": await tracker.nudge_due()})

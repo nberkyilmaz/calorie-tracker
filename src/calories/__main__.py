@@ -43,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--schema", action="store_true", help="put the schema first (a new, empty database)")
     seed.add_argument("--year", type=int)
 
+    exp = commands.add_parser("export", help="write the whole log as Markdown (the importer reads it back)")
+    exp.add_argument("--db", type=Path, default=DEFAULT_DB)
+    exp.add_argument("--out", type=Path, default=None, help="defaults to data/exports/calorie-log-<date>.md")
+
     schema = commands.add_parser("schema-sql", help="write the schema alone, to bring D1 up to date (new tables only)")
     schema.add_argument("--out", type=Path, default=DATA / "schema.sql")
 
@@ -59,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_import(args))
     if args.command == "seed-sql":
         return _seed_sql(args)
+    if args.command == "export":
+        return asyncio.run(_export(args))
     if args.command == "schema-sql":
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_bytes("".join(f"{statement};\n" for statement in schema_statements()).encode("utf-8"))
@@ -92,6 +98,22 @@ async def _import(args: argparse.Namespace) -> int:
         print(f"{'Saved a copy as' if made else 'Already saved as'} {_shown(path)}")
     print(f"Wrote {_shown(args.db)}")
     return 1 if any(f.level == "error" for f in findings) else 0
+
+
+async def _export(args: argparse.Namespace) -> int:
+    from .export import export_markdown
+    from .service import Tracker
+
+    store = SqliteStore(args.db)
+    store.create_schema()
+    tracker = Tracker(store)
+    text = await export_markdown(tracker)
+    out = args.out or DATA / "exports" / f"calorie-log-{await tracker.today()}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(text.encode("utf-8"))
+    store.close()
+    print(f"Wrote {_shown(out)}")
+    return 0
 
 
 def _seed_sql(args: argparse.Namespace) -> int:
