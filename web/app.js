@@ -30,7 +30,10 @@ function showLogin(message) {
 
 $("login-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  token = $("token").value.trim();
+  // The whole dashboard link works too: a home screen app can start without the browser's storage.
+  const typed = $("token").value.trim();
+  const link = typed.match(/(?:[#&?]token=|\/mcp\/)([\w-]+)/);
+  token = link ? link[1] : typed;
   try { localStorage.setItem(KEY, token); } catch (e) { /* keep it in memory */ }
   load();
 });
