@@ -12,7 +12,7 @@ from calories.service import Tracker
 from calories.sqlite_store import SqliteStore
 
 EVENING = datetime(2026, 3, 3, 23, 0, tzinfo=timezone.utc)  # Mar 3, 6 pm in Toronto
-NOTE = "Weakest area is vertical pulling. Assisted pull-ups need help. Plan: open pull day with chin-ups, add lat pulldowns, then an overhead press."
+NOTE = "Weakest area is grip strength. Plan: open pull day with chin-ups, add lat pulldowns, then an overhead press."
 
 
 def run(coro):
@@ -60,7 +60,7 @@ class GymTest(unittest.TestCase):
 
     def test_a_training_note_goes_with_the_lifts_and_plans_them(self):
         _, tracker = fresh()
-        run(tracker.log_lifts([{"exercise": "assisted pull-up", "sets": 2, "reps": 6, "weight": 20}]))
+        run(tracker.log_lifts([{"exercise": "assisted pull-up", "sets": 3, "reps": 5, "weight": 45}]))
         self.assertIn("with the gym lifts", run(tracker.log_event(NOTE, about="training")).text)
         gym = run(tracker.gym())
         self.assertEqual(gym["notes"], [{"date": "2026-03-03", "text": NOTE}])
@@ -69,34 +69,34 @@ class GymTest(unittest.TestCase):
         # Done already, in words only: the sample log's "Lat pulldown 3 x 10 at 100 lb".
         self.assertEqual({x["name"]: x["status"] for x in gym["lifts"]}["lat pulldown"], "in words")
         data = run(tracker.overview())
-        self.assertFalse([e for e in data["events"] if "vertical" in e["text"]])
-        self.assertNotIn("vertical", run(tracker.weekly_review()).text)
+        self.assertFalse([e for e in data["events"] if "grip strength" in e["text"]])
+        self.assertNotIn("grip strength", run(tracker.weekly_review()).text)
         # Once it is done, it is no longer only planned.
         run(tracker.log_lifts([{"exercise": "chin-up", "sets": 3, "reps": 5, "weight": 0}]))
         self.assertEqual({x["name"]: x["status"] for x in run(tracker.gym())["lifts"]}["chin-up"], "logged")
 
     def test_pull_day_by_voice(self):
         _, tracker = fresh()
-        run(tracker.log_lifts([{"exercise": "barbell row", "reps": 8, "weight": 175}]))
+        run(tracker.log_lifts([{"exercise": "barbell row", "reps": 8, "weight": 155}]))
         run(tracker.log_lifts([{"exercise": "bench", "reps": 8, "weight": 135}]))
         run(tracker.log_event(NOTE, about="training"))
         text = run(tracker.lift_progress(day="pull")).text
-        self.assertTrue(text.startswith("Pull, biggest first (last on Mar 3). chin-up: in the plan, no sets yet. barbell row: best 175 lb x 8"), text)
+        self.assertTrue(text.startswith("Pull, biggest first (last on Mar 3). chin-up: in the plan, no sets yet. barbell row: best 155 lb x 8"), text)
         self.assertIn("open pull day with chin-ups", text)
         self.assertNotIn("bench", text)
 
     def test_less_help_is_better_and_has_no_one_rep_max(self):
         _, tracker = fresh()
-        run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 6, "weight": 20}], day="2026-03-01"))
-        more_help = run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 8, "weight": 40}], day="2026-03-02")).text
+        run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 7, "weight": 50}], day="2026-03-01"))
+        more_help = run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 8, "weight": 70}], day="2026-03-02")).text
         self.assertNotIn("best", more_help)
         self.assertNotIn("estimated", more_help)
-        less_help = run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 6, "weight": 10}])).text
-        self.assertIn("with 10 lb of help, a new best (was 6 reps with 20 lb of help)", less_help)
+        less_help = run(tracker.log_lifts([{"exercise": "assisted pull-up", "reps": 7, "weight": 40}])).text
+        self.assertIn("with 40 lb of help, a new best (was 7 reps with 50 lb of help)", less_help)
 
     def test_the_change_is_best_set_against_best_set(self):
         _, tracker = fresh()
-        for day, sets in (("2026-03-01", [(175, 8), (135, 10)]), ("2026-03-03", [(180, 8), (135, 10)])):
+        for day, sets in (("2026-03-01", [(155, 8), (115, 10)]), ("2026-03-03", [(160, 8), (115, 10)])):
             for weight, reps in sets:
                 run(tracker.log_lifts([{"exercise": "barbell row", "reps": reps, "weight": weight}], day=day))
         self.assertIn("up 6 since the first session", run(tracker.lift_progress("barbell row")).text)
@@ -135,7 +135,7 @@ class TrainingWeekTest(unittest.TestCase):
         _, tracker = fresh()
         for summary, day in (("Gym: legs", "2026-02-25"), ("Gym: push", "2026-03-01"), ("Gym: pull", "2026-03-02")):
             run(tracker.log_workout(summary, day=day))
-        run(tracker.log_lifts([{"exercise": "leg press", "reps": 10, "weight": 450}], day="2026-02-25"))
+        run(tracker.log_lifts([{"exercise": "leg press", "reps": 10, "weight": 300}], day="2026-02-25"))
         text = run(tracker.lift_progress(day="next")).text
         self.assertTrue(text.startswith("Next up is legs, last done 6 days ago. This week: 2 of 3 gym days. Legs, biggest first"), text)
         run(tracker.log_workout("Gym: legs"))

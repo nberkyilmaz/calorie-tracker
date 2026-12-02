@@ -155,14 +155,14 @@ class ReadingTest(unittest.TestCase):
     def test_overview_carries_lifts_workouts_and_what_was_salty(self):
         store, tracker = fresh()
         run(store.run("INSERT INTO settings (key, value) VALUES ('lift_goals', '{\"bench press\": 225}')"))
-        run(tracker.log_lifts([{"exercise": "Barbell row", "sets": 1, "reps": 8, "weight": 175}]))
+        run(tracker.log_lifts([{"exercise": "Barbell row", "sets": 1, "reps": 8, "weight": 155}]))
         run(tracker.log_workout("Walk, 1 h", 200))
         run(tracker.log_food([{"food": "Smoked salmon, 75 g"}]))
         run(tracker.log_event("Creatine 5 g a day (3 to 5 g is enough)"))
         data = run(tracker.overview())
         json.dumps(data)
         lifts = {lift["name"]: lift for lift in data["lifts"]}
-        self.assertEqual((lifts["barbell row"]["best_weight"], lifts["barbell row"]["best_date"]), (175, "2026-03-03"))
+        self.assertEqual((lifts["barbell row"]["best_weight"], lifts["barbell row"]["best_date"]), (155, "2026-03-03"))
         self.assertEqual((lifts["bench press"]["goal"], lifts["bench press"]["estimated_max"]), (225.0, None))
         self.assertIn(("Walk, 1 h", 200), [(w["summary"], w["kcal_estimate"]) for w in data["workouts"]])
         self.assertEqual([lift["day"] for lift in data["lifts"]][:2], ["push", "pull"])
