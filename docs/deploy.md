@@ -43,10 +43,10 @@ python scripts/smoke.py https://calorie-tracker.<your-subdomain>.workers.dev
 
 ## 3. Connect the voice chat
 
-In Claude on the web or desktop: Settings, Connectors, Add custom connector. Give it a
-name and the URL `https://calorie-tracker.<your-subdomain>.workers.dev/mcp/<token>`. Leave
-the OAuth fields empty. Connectors added there are available in the phone app too,
-including voice mode, once switched on in the chat's tools menu.
+In Claude on the web: claude.ai/customize/connectors, Add, Add custom connector. Give it a
+name and the URL `https://<your worker>/mcp/<token>`, with "No sign in" for authentication. It is
+listed under Plugins, and it then works in the phone app too, voice mode included (checked
+2026-12-02). Choose "Allow always" the first time each tool asks, so voice doesn't stop for it.
 
 Any other MCP client can use the same URL, or `/mcp` with `Authorization: Bearer <token>`.
 A local client can run `python cli.py stdio` instead.
