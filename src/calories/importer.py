@@ -171,6 +171,8 @@ def statements_for(log: Log, findings: list[Finding], source_name: str, source_t
     for when in day_dates:
         day = days.get(when)
         row = summary.get(when)
+        if day is None and row.kcal is None:
+            continue  # only a weigh-in or a workout: no food yet is not a day of 0 kcal
         items = sum(entry.kcal for entry in day.entries) if day else 0
         stated = day.kcal if day else (row.kcal if row else None)
         out.append(
@@ -235,6 +237,8 @@ def statements_for(log: Log, findings: list[Finding], source_name: str, source_t
         if day.exercise:
             slot = workouts.setdefault(day.date, {"summary": day.exercise[0], "kcal": None, "details": []})
             slot["details"].extend(day.exercise)
+    for when, text in log.workout_details:
+        workouts.setdefault(when, {"summary": text, "kcal": None, "details": []})["details"].append(text)
     for when in sorted(workouts):
         slot = workouts[when]
         out.append(

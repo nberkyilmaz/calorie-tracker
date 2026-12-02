@@ -87,7 +87,7 @@ def _summary_matches_detail(log: Log) -> Finding | None:
             level = "error"
             dates.append(day.date)
     for row in log.summary:
-        if row.date not in detail_dates:
+        if row.kcal is not None and row.date not in detail_dates:  # no calories: only a weigh-in or a workout
             problems.append(f"{short_date(row.date)} is in the summary table but has no daily detail")
             level = "error" if level == "error" else "look"
     if problems:

@@ -68,6 +68,8 @@ header.top { display: flex; align-items: baseline; justify-content: space-betwee
 header.top h1 { font-size: 20px; margin: 0; font-weight: 650; }
 header.top .when { color: var(--ink-2); font-size: 14px; }
 button, input { font: inherit; }
+/* Under 16px, iOS zooms the page in when a text box gets the focus. */
+input { font-size: 16px; }
 button {
   border: 1px solid var(--ring);
   background: var(--surface);
@@ -193,6 +195,8 @@ details.table td.num, details.table th.num { text-align: right; }
 .login { max-width: 420px; margin: 15vh auto 0; }
 .login p { color: var(--ink-2); }
 .login form { display: flex; gap: 8px; }
+.login form input { flex: 1; min-width: 0; }
+.login form button, form.log button { flex: none; white-space: nowrap; }
 footer { color: var(--muted); font-size: 12px; margin-top: 24px; display: flex; gap: 16px; flex-wrap: wrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .loading main { opacity: 0.6; }

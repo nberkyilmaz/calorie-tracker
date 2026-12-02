@@ -46,6 +46,19 @@ $("forget").addEventListener("click", () => {
 
 $("refresh").addEventListener("click", () => load());
 
+// On iOS the home screen app doesn't share the browser's storage, so it asks for the token once.
+$("copy-link").addEventListener("click", async () => {
+  const button = $("copy-link");
+  const label = button.textContent;
+  try {
+    await navigator.clipboard.writeText(`${location.origin}/#token=${token}`);
+    button.textContent = "Copied. It opens your log, so keep it private.";
+  } catch (e) {
+    button.textContent = "Couldn't copy it here.";
+  }
+  setTimeout(() => { button.textContent = label; }, 4000);
+});
+
 $("download").addEventListener("click", async () => {
   const response = await fetch("/api/export", { headers: { authorization: `Bearer ${token}` } });
   if (!response.ok) return;
@@ -490,7 +503,7 @@ function drawCalories() {
   $("kcal-sub").textContent = logged.length
     ? `${logged.length} days logged, averaging ${fmt(avg)} against ${fmt(target)}.`
     : "Nothing logged in the last four weeks.";
-  legend($("kcal-legend"), [["swatch", css("--series-1"), "Logged (estimates rounded up)"], ["tick", null, "Likely range"]]);
+  legend($("kcal-legend"), [["swatch", css("--series-1"), "Logged (estimates rounded up)"], ["tick", null, "Likely range"], ["line", css("--ink-2"), `Target ${fmt(target)}`]]);
   table($("kcal-table"), [["Date", false], ["Logged", true], ["Likely", true], ["Protein (g)", true]],
     logged.map((d) => {
       const r = byDay.get(d);
@@ -543,9 +556,8 @@ function drawCalories() {
     hit.addEventListener("focus", show);
     hit.addEventListener("blur", hide);
   });
-  // The target, drawn last so it reads over the bars, labelled once at the right.
+  // The target, drawn last so it reads over the bars. Its label is in the legend, clear of them.
   svg("line", { x1: m.left, x2: width - m.right, y1: y(target), y2: y(target), class: "ref-line" }, root);
-  text(root, width - m.right, y(target) - 6, `Target ${fmt(target)}`, "label", "end");
 }
 
 // --- logging from the page --------------------------------------------------------

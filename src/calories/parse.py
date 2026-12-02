@@ -25,6 +25,7 @@ DAY_HEADING = re.compile(
     _DAY_DATE + r"\s*[-–—]\s*(?:logged\s+)?(?P<kcal>\d[\d,]*)\s*kcal\b\s*(?:\((?P<note>.*)\))?\s*$", re.I
 )
 SUMMARY_DATE = re.compile(r"^" + _DAY_DATE + r"$", re.I)
+WORKOUT_DETAIL = re.compile(r"^" + _DAY_DATE + r":\s*(?P<text>.+)$", re.I)
 ENTRY = re.compile(r"^(?P<text>.+):\s*(?P<kcal>\d[\d,]*)(?:\s*kcal)?\s*(?:\((?P<note>.*)\))?\s*$")
 LIKELY = re.compile(r"likely\s+(?:about\s+)?(?P<lo>\d[\d,]*)(?:\s*(?:to|-|–)\s*(?P<hi>\d[\d,]*))?", re.I)
 EXERCISE = re.compile(
@@ -126,6 +127,7 @@ class Log:
     summary: list[SummaryRow] = field(default_factory=list)
     weigh_ins: list[WeighIn] = field(default_factory=list)
     days: list[Day] = field(default_factory=list)
+    workout_details: list[tuple[date, str]] = field(default_factory=list)
     foods: list[Food] = field(default_factory=list)
     notes: list[tuple[str, str]] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
@@ -171,6 +173,7 @@ def parse(text: str, year: int | None = None) -> Log:
         "profile": _profile,
         "summary": _summary,
         "detail": _detail,
+        "workouts": _workouts,
         "labels": _labels,
         "estimates": _estimates,
         "notes": _notes,
@@ -213,6 +216,7 @@ def _section_kind(heading: str) -> str:
         ("how to continue", "rules"),
         ("rules", "rules"),
         ("profile", "profile"),
+        ("workout details", "workouts"),
         ("daily summary", "summary"),
         ("daily detail", "detail"),
         ("food reference", "labels"),
@@ -466,6 +470,14 @@ def _detail(log: Log, heading: str, lines: list[str], dates: DateResolver) -> No
                 count,
             )
         )
+
+
+def _workouts(log: Log, heading: str, lines: list[str], dates: DateResolver) -> None:
+    for _, text in _items(lines):
+        if match := WORKOUT_DETAIL.match(text):
+            log.workout_details.append((dates.resolve(match["mon"], match["d"]), match["text"].strip()))
+        else:
+            log.notes.append((heading, text))
 
 
 def _labels(log: Log, heading: str, lines: list[str], dates: DateResolver) -> None:

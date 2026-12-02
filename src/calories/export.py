@@ -14,6 +14,8 @@ from . import analytics
 from .parse import EXERCISE
 from .service import Tracker, food_from_row
 
+NO_FOOD = analytics.DayTotal(date.min)
+
 
 def _n(value: float | None) -> str:
     """Grams to one decimal at most, so an export reads back to the same totals."""
@@ -101,7 +103,12 @@ async def export_markdown(tracker: Tracker) -> str:
     info = {row["key"]: row["value"] for row in meta}
     totals = analytics.day_totals(entries, days)
     stated = {row["date"]: row for row in days}
-    all_days = sorted(totals)
+    # A morning weigh-in or a workout on a day with no food yet still gets its summary row.
+    all_days = sorted(
+        set(totals)
+        | {date.fromisoformat(w["date"]) for w in weigh_ins if w["kind"] in ("morning", "daytime")}
+        | {date.fromisoformat(w["date"]) for w in workouts}
+    )
 
     out = [f"# {info.get('last_import_title') or 'Calorie Log'}", ""]
     out.append(f"Last updated: {today:%A}, {today:%B} {today.day}, {today.year}. Exported from the calorie tracker.")
@@ -132,8 +139,8 @@ async def export_markdown(tracker: Tracker) -> str:
     ]
     for day in all_days:
         key = day.isoformat()
-        total = totals[day]
-        weights = by_day_weights.get(key, [])
+        total = totals.get(day, NO_FOOD)
+        weights = by_day_weights.pop(key, [])
         chosen = next((w for w in weights if w["kind"] == "morning"), None) or next(
             (w for w in weights if w["kind"] == "daytime"), None
         )
@@ -146,7 +153,7 @@ async def export_markdown(tracker: Tracker) -> str:
                 note = f"daytime, {note}" if note else "daytime"
             if note:
                 weight += f" ({note})"
-        kcal = f"{total.kcal:,}"
+        kcal = f"{total.kcal:,}" if day in totals else "-"
         if (stated.get(key) or {}).get("kcal_adjust"):
             kcal += " (rounded up)"
         exercise = "; ".join(
@@ -159,6 +166,7 @@ async def export_markdown(tracker: Tracker) -> str:
             f"{_n(total.carbs_g)} | {_n(total.fibre_g)} | {exercise} |"
         )
     out.append("")
+    others += [w for weights in by_day_weights.values() for w in weights]
     for weigh in others:
         when = date.fromisoformat(weigh["date"])
         clock = _clock(weigh.get("time"))
@@ -168,7 +176,7 @@ async def export_markdown(tracker: Tracker) -> str:
             out.append("")
 
     out += ["## Daily detail", ""]
-    for day in all_days:
+    for day in sorted(totals):
         key = day.isoformat()
         total = totals[day]
         row = stated.get(key) or {}
@@ -197,6 +205,17 @@ async def export_markdown(tracker: Tracker) -> str:
                 if detail.strip() and EXERCISE.match(detail.strip()):
                     out.append(f"- {detail.strip()}")
         out.append("")
+
+    # What the daily detail can't hold: lines it would read as food, and days without any.
+    details = [
+        f"- {_short(day)}: {line.strip()}"
+        for day in all_days
+        for workout in by_day_workouts.get(day.isoformat(), [])
+        for line in (workout.get("details") or "").splitlines()
+        if line.strip() and not (day in totals and EXERCISE.match(line.strip()))
+    ]
+    if details:
+        out += ["## Workout details", "", *details, ""]
 
     labels = [f for f in foods if f["basis"] == "label"]
     if labels:

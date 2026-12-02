@@ -1007,7 +1007,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
     elif week.stalled is False:
         parts.append("Lower than two weeks ago, so the target stays.")
     if week.workouts:
-        parts.append(f"{len(week.workouts)} workouts: " + "; ".join(w["summary"] for w in week.workouts) + ".")
+        parts.append(f"{len(week.workouts)} workout{'s' if len(week.workouts) != 1 else ''}: " + "; ".join(w["summary"] for w in week.workouts) + ".")
     if week.events:
         parts.append("Notes: " + "; ".join(short_note(e["text"]) for e in week.events) + ".")
     if week.goal:
