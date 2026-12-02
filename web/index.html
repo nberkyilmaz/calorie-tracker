@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#2a78d6">
+  <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
   <title>Calorie tracker</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -36,6 +37,7 @@
           <div class="meter" id="today-meter" role="meter" aria-label="Calories against today's target"><span></span></div>
           <div class="meter-note" id="today-note"></div>
           <div class="tiles" id="today-tiles"></div>
+          <dl class="facts" id="today-facts"></dl>
           <ul class="items" id="today-items"></ul>
         </section>
 
@@ -56,12 +58,13 @@
             <p class="sub" id="weight-sub"></p>
             <div class="chart" id="weight-chart"></div>
             <div class="legend" id="weight-legend"></div>
-            <p class="sub" id="weight-progress" style="margin-top:10px"></p>
+            <ul class="chart-notes" id="weight-notes"></ul>
+            <p class="plain" id="weight-progress"></p>
             <details class="table"><summary>Table</summary><table id="weight-table"></table></details>
           </section>
 
           <section class="card" aria-labelledby="kcal-title">
-            <h2 id="kcal-title">Calories, last four weeks</h2>
+            <h2 id="kcal-title">Calories</h2>
             <p class="sub" id="kcal-sub"></p>
             <div class="chart" id="kcal-chart"></div>
             <div class="legend" id="kcal-legend"></div>
@@ -71,10 +74,11 @@
 
         <div class="grid two">
           <section class="card week" aria-labelledby="week-title">
-            <h2 id="week-title">This week</h2>
-            <div id="week"></div>
-            <h2 style="margin-top:14px">Last week</h2>
-            <div id="last-week"></div>
+            <h2 id="week-title">This week and last week</h2>
+            <p class="sub" id="week-sub"></p>
+            <table class="weeks" id="weeks"></table>
+            <div id="week-notice"></div>
+            <details class="more"><summary>In words</summary><div id="week-words"></div></details>
           </section>
 
           <section class="card" aria-labelledby="sources-title">
@@ -85,6 +89,12 @@
         </div>
 
         <div class="grid two">
+          <section class="card" aria-labelledby="lifts-title">
+            <h2 id="lifts-title">Gym lifts</h2>
+            <p class="sub">Your best set of each, and the most you could likely lift once, estimated from it.</p>
+            <div class="lifts" id="lifts"></div>
+          </section>
+
           <section class="card foods" aria-labelledby="foods-title">
             <h2 id="foods-title">Your foods</h2>
             <p class="sub">Labels you read out, and your rules of thumb. Add one by voice: "save this label".</p>
@@ -95,12 +105,12 @@
             <p class="sub">"Log my usual breakfast" logs the whole thing.</p>
             <ul id="meals"></ul>
           </section>
-
-          <section class="card checks" aria-labelledby="checks-title">
-            <h2 id="checks-title">Last import's checks</h2>
-            <ul id="checks" style="padding-left:0;list-style:none;margin:0"></ul>
-          </section>
         </div>
+
+        <details class="checks" id="checks-box">
+          <summary>Checks from the last import</summary>
+          <ul id="checks"></ul>
+        </details>
       </div>
 
       <footer>

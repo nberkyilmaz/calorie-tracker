@@ -44,9 +44,15 @@ UPDATED_DATE = re.compile(
     r"\s+(?P<d>\d{1,2}),\s*(?P<y>\d{4})",
     re.I,
 )
-GRAMS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*g\b")
-ML = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*to\s*(\d+(?:\.\d+)?))?\s*ml\b", re.I)
-MEASURED = re.compile(r"\d\s*(?:g|ml|kg|lb|oz)\b", re.I)
+# Units written short or said in full: '50 grams' of dates must never read as 50 dates.
+_G = r"(?:g|grams?)"
+_ML = r"(?:ml|millilit(?:re|er)s?)"
+GRAMS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*" + _G + r"\b", re.I)
+ML = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*to\s*(\d+(?:\.\d+)?))?\s*" + _ML + r"\b", re.I)
+MEASURED = re.compile(
+    r"\d\s*(?:" + _G + "|" + _ML + r"|kg|kilos?|kilograms?|lbs?|pounds?|oz|ounces?|cups?|l|lit(?:re|er)s?)\b", re.I
+)
+LEADING_MEASURE = re.compile(r"^\d+(?:\.\d+)?\s*(?:" + _G + "|" + _ML + r")\s+(?:of\s+)?(?P<rest>[^\W\d].*)$", re.I)
 COUNT = re.compile(r"^\s*(\d+(?:\.\d+)?)\b")
 # Speech-to-text writes small amounts as words as often as digits.
 WORD_NUMBERS = {
@@ -321,6 +327,32 @@ def quantities(text: str) -> tuple[float | None, float | None, float | None, flo
                         count = float(value)
                         break
     return weight, ml_low, ml_high, count
+
+
+LEADING_COUNT = re.compile(
+    r"^(?P<n>\d+(?:\.\d+)?|half|a couple of|" + "|".join(w for w in WORD_NUMBERS if " " not in w and w != "half")
+    + r")\s+(?:an?\s+)?(?P<rest>[^\W\d].*)$",
+    re.I,
+)
+
+
+def leading_count(name: str) -> tuple[float | None, str] | None:
+    """'Two eggs' -> (2, 'Eggs'), the way an amount is said. A weight or a volume isn't a count:
+    '150 grams of Greek yoghurt' -> (None, 'Greek yoghurt')."""
+    if match := LEADING_MEASURE.match(name.strip()):
+        rest = match["rest"].strip()
+        return None, rest[:1].upper() + rest[1:]
+    if MEASURED.search(name) or not (match := LEADING_COUNT.match(name.strip())):
+        return None
+    word, rest = match["n"].lower(), match["rest"].strip()
+    count = WORD_NUMBERS[word] if word in WORD_NUMBERS else float(word)
+    return float(count), rest[:1].upper() + rest[1:]
+
+
+def trailing_count(text: str) -> float | None:
+    """'Egg, cooked without oil, 2' -> 2"""
+    last = split_top_level(text)[-1].strip()
+    return float(last) if re.fullmatch(r"\d+(?:\.\d+)?", last) else None
 
 
 def _rules(log: Log, heading: str, lines: list[str], dates: DateResolver) -> None:

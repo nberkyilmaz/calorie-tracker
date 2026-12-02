@@ -16,7 +16,7 @@ from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, week_start, zone_name
 from .foods import Food, match_food, words
-from .parse import Entry, quantities
+from .parse import Entry, leading_count, quantities, trailing_count
 from .store import Store, one
 from .text import split_top_level
 
@@ -36,7 +36,7 @@ def round_up(value: float) -> int:
 
 
 def kcal_text(value: float) -> str:
-    return f"{round(value):,}"
+    return f"{math.floor(value + 0.5):,}"  # half up, as the dashboard rounds
 
 
 def grams_text(value: float | None) -> str:
@@ -188,13 +188,24 @@ class Tracker:
         if item.get("ml") is not None:
             ml_low = ml_high = float(item["ml"])
         name = split_top_level(text)[0]
-        food = None
         place = str(item.get("place") or "").strip().lower()
-        if place:
-            # A dish from a restaurant the owner has saved: that restaurant's version first.
-            here = [f for f in foods if f.place and (place in f.place.lower() or f.place.lower() in place)]
-            food = match_food(name, text, here)
-        food = food or match_food(name, text, foods)
+        # A dish from a restaurant the owner has saved: that restaurant's version first.
+        here = [f for f in foods if place and f.place and (place in f.place.lower() or f.place.lower() in place)]
+
+        def find(wanted: str) -> Food | None:
+            return match_food(wanted, text, here) or match_food(wanted, text, foods)
+
+        food = find(name)
+        no_amount = grams is None and ml_low is None and count is None
+        if no_amount:
+            count = trailing_count(text)
+        if said_first := leading_count(name):
+            # "Two eggs": the amount comes first when it is said out loud.
+            number, rest = said_first
+            if known := find(rest):
+                food, name = known, rest
+                if no_amount and count is None:
+                    count = number
         expected = None
         if food:
             probe = Entry(date.today(), 0, text, name, 0, grams=grams, ml_low=ml_low, ml_high=ml_high, count=count)
@@ -648,7 +659,8 @@ class Tracker:
                 gap = goals[name] - best
                 text += f"; {gap:.0f} lb to the {goals[name]:g} goal" if gap > 0 else f"; the {goals[name]:g} goal is reached"
             parts.append(text + ".")
-            data[name] = {"best_weight": top["weight_lb"], "best_reps": top["reps"], "estimated_max": round(best, 1),
+            data[name] = {"best_weight": top["weight_lb"], "best_reps": top["reps"], "best_date": top["date"],
+                          "last_date": last["date"], "estimated_max": round(best, 1),
                           "sessions": len({r["date"] for r in sets}), "goal": goals.get(name)}
         return Reply(" ".join(parts), {"lifts": data})
 
@@ -871,15 +883,22 @@ class Tracker:
         entries = await self.entries_between(start, today)
         points = await self.morning_points()
         events = await self.store.all("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
-        workouts = await self.store.all("SELECT date, summary FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
+        workouts = await self.store.all("SELECT date, summary, kcal_estimate FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", (start.isoformat(),))
         foods = await self.food_rows()
         names = {f["id"]: f["name"] for f in foods}
         salty_ids = {f["id"] for f in foods if f.get("salty")}
-        salty_days = sorted({e["date"] for e in entries if e.get("food_id") in salty_ids})
+        salty: dict[str, list[str]] = {}
+        for entry in entries:
+            if entry.get("food_id") in salty_ids and names[entry["food_id"]] not in salty.setdefault(entry["date"], []):
+                salty[entry["date"]].append(names[entry["food_id"]])
         checks = await self.store.all("SELECT check_name, level, message, item FROM checks ORDER BY id")
         week = analytics.week_review(today, today, totals, points, [w for w in workouts], events, targets)
         last_week = analytics.week_review(today - timedelta(days=7), today, totals, points, workouts, events, targets)
         progress = await self.progress()
+        lifts = (await self.lift_progress()).data["lifts"]
+        # A goal shows from the start, before its first set is logged.
+        for name, goal in (await self.lift_goals()).items():
+            lifts.setdefault(name, {"goal": goal, "estimated_max": None})
         return {
             "today": today.isoformat(),
             "targets": {k: v for k, v in targets.__dict__.items()},
@@ -892,10 +911,10 @@ class Tracker:
                 for d, t in sorted(totals.items())
             ],
             "weights": progress.data,
-            "progress_text": progress.text,
-            "events": events,
-            "salty_days": salty_days,
+            "events": [{**event, "short": short_note(event["text"])} for event in events],
+            "salty_days": [{"date": d, "foods": foods_eaten} for d, foods_eaten in sorted(salty.items())],
             "workouts": workouts,
+            "lifts": [{"name": name, **lift} for name, lift in lifts.items()],
             "sources": [{"name": n, "kcal": k, "days": c} for n, k, c in analytics.calorie_sources(entries, names)[:10]],
             "week": {"text": speak_week(week, targets), **week_data(week)},
             "last_week": {"text": speak_week(last_week, targets), **week_data(last_week)},
@@ -976,7 +995,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
     parts = [span + "."]
     if week.logged_days:
         parts.append(
-            f"{week.logged_days} days logged, averaging {kcal_text(week.avg_kcal)}"
+            f"{week.logged_days} day{'s' if week.logged_days != 1 else ''} logged, averaging {kcal_text(week.avg_kcal)}"
             + (f", likely about {kcal_text(week.avg_likely)}" if week.avg_likely and abs(week.avg_likely - week.avg_kcal) >= 25 else "")
             + f" against {kcal_text(targets.kcal)}."
         )

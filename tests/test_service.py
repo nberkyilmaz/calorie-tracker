@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from tests import FIXTURES
 
 from calories.importer import import_text
+from calories.parse import leading_count
 from calories.service import Tracker, round_up
 from calories.sqlite_store import SqliteStore
 
@@ -128,7 +129,7 @@ class ReadingTest(unittest.TestCase):
         _, tracker = fresh()
         reply = run(tracker.weekly_review())
         self.assertIn("Week of Mar 2, so far (through Mon)", reply.text)
-        self.assertIn("1 days logged, averaging 1,250", reply.text)
+        self.assertIn("1 day logged, averaging 1,250", reply.text)
 
     def test_progress_says_what_it_still_needs(self):
         _, tracker = fresh()
@@ -150,6 +151,22 @@ class ReadingTest(unittest.TestCase):
         json.dumps(data)
         self.assertEqual(data["today"], "2026-03-03")
         self.assertEqual(len(data["days"]), 3)
+
+    def test_overview_carries_lifts_workouts_and_what_was_salty(self):
+        store, tracker = fresh()
+        run(store.run("INSERT INTO settings (key, value) VALUES ('lift_goals', '{\"bench press\": 225}')"))
+        run(tracker.log_lifts([{"exercise": "Barbell row", "sets": 1, "reps": 8, "weight": 175}]))
+        run(tracker.log_workout("Walk, 1 h", 200))
+        run(tracker.log_food([{"food": "Smoked salmon, 75 g"}]))
+        run(tracker.log_event("Creatine 5 g a day (3 to 5 g is enough)"))
+        data = run(tracker.overview())
+        json.dumps(data)
+        lifts = {lift["name"]: lift for lift in data["lifts"]}
+        self.assertEqual((lifts["barbell row"]["best_weight"], lifts["barbell row"]["best_date"]), (175, "2026-03-03"))
+        self.assertEqual((lifts["bench press"]["goal"], lifts["bench press"]["estimated_max"]), (225.0, None))
+        self.assertIn(("Walk, 1 h", 200), [(w["summary"], w["kcal_estimate"]) for w in data["workouts"]])
+        self.assertIn({"date": "2026-03-03", "foods": ["Smoked salmon"]}, data["salty_days"])
+        self.assertIn("Creatine 5 g a day", [event["short"] for event in data["events"]])
 
 
 class SettingsTest(unittest.TestCase):
@@ -173,6 +190,41 @@ class SettingsTest(unittest.TestCase):
         text = run(tracker.instructions())
         self.assertIn("2,000 kcal", text)
         self.assertIn("Be conservative", text)
+
+
+class SpokenAmountTest(unittest.TestCase):
+    def test_the_amount_said_first(self):
+        self.assertEqual(leading_count("Two eggs"), (2.0, "Eggs"))
+        self.assertEqual(leading_count("half a shawarma wrap"), (0.5, "Shawarma wrap"))
+        self.assertEqual(leading_count("3 sukkary dates"), (3.0, "Sukkary dates"))
+        self.assertEqual(leading_count("150 grams of Greek yoghurt"), (None, "Greek yoghurt"))
+        self.assertEqual(leading_count("250 ml almond milk"), (None, "Almond milk"))
+        for name in ("2% milk latte", "Eggs", "2 cups of rice", "Tenderloin steak"):
+            self.assertIsNone(leading_count(name), name)
+
+    def test_said_or_typed_every_way_it_is_the_same(self):
+        logged = set()
+        for text in ("Medjool dates, 3", "Three medjool dates", "3 medjool dates", "Medjool dates, fresh, 3"):
+            store, tracker = fresh()
+            self.assertFalse(run(tracker.log_food([{"food": text}])).error, text)
+            row = run(store.all("SELECT kcal, count, food_id FROM entries WHERE source = 'voice'", ()))[0]
+            logged.add((row["kcal"], row["count"], row["food_id"]))
+        self.assertEqual(len(logged), 1, logged)
+
+    def test_a_weight_said_in_full_is_a_weight(self):
+        for text in ("Medjool dates, 50 grams", "50 grams of medjool dates", "50 g medjool dates", "Medjool dates, 50 g"):
+            store, tracker = fresh()
+            self.assertFalse(run(tracker.log_food([{"food": text}])).error, text)
+            row = run(store.all("SELECT kcal, grams, count FROM entries WHERE source = 'voice'", ()))[0]
+            self.assertEqual((row["kcal"], row["grams"], row["count"]), (140, 50, None), text)
+        store, tracker = fresh()
+        run(tracker.log_food([{"food": "250 millilitres of almond milk"}]))
+        self.assertEqual(run(store.all("SELECT kcal FROM entries WHERE source = 'voice'", ()))[0]["kcal"], 35)
+
+    def test_a_number_in_a_name_is_left_alone(self):
+        store, tracker = fresh()
+        run(tracker.log_food([{"food": "7 up", "kcal": 140}]))
+        self.assertEqual(run(store.all("SELECT name FROM entries WHERE source = 'voice'", ()))[0]["name"], "7 up")
 
 
 class RoundingTest(unittest.TestCase):
