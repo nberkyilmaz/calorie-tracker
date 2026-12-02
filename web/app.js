@@ -44,7 +44,89 @@ $("forget").addEventListener("click", () => {
   showLogin("Forgotten on this device.");
 });
 
-$("refresh").addEventListener("click", () => load());
+$("refresh").addEventListener("click", () => refresh());
+
+// A home screen app stays open for days, so it has to notice two things by itself when it comes
+// back to the front: food logged by voice since, and a newer version of this page.
+async function pageVersion() {
+  const tags = await Promise.all(["/app.js", "/style.css"].map(async (path) => {
+    const response = await fetch(path, { method: "HEAD", cache: "no-store" });
+    return response.ok ? response.headers.get("etag") : null;
+  }));
+  return tags.every(Boolean) ? tags.join() : null;
+}
+
+const loadedVersion = pageVersion().catch(() => null);
+
+async function refresh() {
+  const typing = $("log-input").value.trim() || $("token").value.trim();
+  if (!typing) {
+    const [before, now] = await Promise.all([loadedVersion, pageVersion().catch(() => null)]);
+    if (before && now && before !== now) {
+      location.reload();
+      return;
+    }
+  }
+  if (token) await load();
+}
+
+// Pull down at the top to refresh. iOS gives home screen apps no such gesture of their own
+// (navigator.standalone exists only there).
+if (navigator.standalone) {
+  const root = document.documentElement;
+  const main = $("app");
+  const note = $("pull");
+  const READY = 48; // how far the page has moved, in px
+  let startY = null;
+  let moved = 0;
+  let busy = false;
+  root.classList.add("home-screen");
+  const shift = (px) => {
+    moved = px;
+    main.style.transform = px ? `translateY(${px}px)` : "";
+    note.style.opacity = px ? Math.min(1, px / READY) : 0;
+  };
+  const inScrolledList = (node) => {
+    for (let n = node; n && n !== main; n = n.parentElement) if (n.scrollTop > 0) return true;
+    return false;
+  };
+  document.addEventListener("touchstart", (e) => {
+    startY = !busy && e.touches.length === 1 && window.scrollY <= 0 && !inScrolledList(e.target) ? e.touches[0].clientY : null;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (startY == null) return;
+    const pulled = e.touches[0].clientY - startY;
+    if (window.scrollY > 0 || pulled < 0) {
+      startY = null;
+      root.classList.remove("pulling");
+      shift(0);
+      return;
+    }
+    if (pulled < 10) return; // a tap, not a pull
+    root.classList.add("pulling");
+    shift(Math.min(80, (pulled - 10) * 0.5));
+    note.textContent = moved >= READY ? "Let go to refresh" : "Pull to refresh";
+  }, { passive: true });
+  const end = async (go) => {
+    if (startY == null) return;
+    startY = null;
+    root.classList.remove("pulling");
+    if (!go || moved < READY) return shift(0);
+    busy = true;
+    note.textContent = "Refreshing...";
+    shift(READY);
+    try { await refresh(); } finally {
+      busy = false;
+      shift(0);
+    }
+  };
+  document.addEventListener("touchend", () => end(true));
+  document.addEventListener("touchcancel", () => end(false));
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refresh();
+});
 
 // On iOS the home screen app doesn't share the browser's storage, so it asks for the token once.
 $("copy-link").addEventListener("click", async () => {

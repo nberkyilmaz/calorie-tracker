@@ -72,6 +72,23 @@ body::before {
   background: var(--page);
   z-index: 5;
 }
+/* Pull to refresh, in the home screen app only: a browser has its own. */
+.pull {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-2);
+  opacity: 0;
+  pointer-events: none;
+}
+html.home-screen { overscroll-behavior-y: none; }
+html.home-screen #refresh { display: none; }
+html.home-screen main { transition: transform 0.2s ease-out; }
+html.home-screen.pulling main { transition: none; }
+@media (prefers-reduced-motion: reduce) { html.home-screen main { transition: none; } }
 main {
   max-width: 960px;
   margin: 0 auto;
