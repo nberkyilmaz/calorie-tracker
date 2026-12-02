@@ -317,7 +317,8 @@ function drawSources() {
   node.replaceChildren();
   const top = data.sources.slice(0, 8);
   const max = Math.max(1, ...top.map((s) => s.kcal));
-  const total = data.sources.reduce((sum, s) => sum + s.kcal, 0) || 1;
+  // The share is of everything logged in the same 60 days, not only of the foods listed.
+  const total = data.days.reduce((sum, d) => sum + d.kcal, 0) || 1;
   for (const source of top) {
     const row = document.createElement("div");
     row.className = "source";
