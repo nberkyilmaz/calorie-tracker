@@ -19,7 +19,7 @@ and fibre when it can, and never eat exercise back.
 | `log_weight` | "168.6 this morning" | Morning weigh-ins feed the trend; others are kept but not used. |
 | `log_workout` | "Leg day: leg press 4 by 10 at five plates" | Never eaten back. |
 | `log_lifts` | "Bench, three sets of eight at 135" | Total weight in lb unless kg is said. No weight needed for chin-ups, pull-ups, dips and push-ups; on an assisted machine, say how much it helps. Answers with the estimated one-rep max, a new best, the gap to the goal. |
-| `lift_progress` | "How's my bench going?" | Best set, change since the first session, distance to the goal. With a day ("What do I do on pull day?"): its exercises, biggest first, and your training note. |
+| `lift_progress` | "How's my bench going?" | Best set, change since the first session, distance to the goal. With a day ("What do I do on pull day?"): its exercises, biggest first, and your training note. "What should I train today?" picks the day trained longest ago. |
 | `log_event` | "I started creatine today" | Shown on the weight chart. A note about training ("Note for the gym: my lats are weak. Plan: chin-ups first") goes with the lifts, and the exercises after "plan" are listed as planned. |
 | `fix_entry` | "That was four dates, not three" | `last`, or the number from the day's detail. |
 | `remove_entry` | "Take the cookie off" | Soft delete. |
@@ -27,7 +27,7 @@ and fibre when it can, and never eat exercise back.
 | `weekly_review` | "How was my week?" | Includes the two-week rule: no drop in the weekly average means trim 100 to 200. |
 | `progress` | "How's my weight going?" | Trend, rate, goal date, and real maintenance after two weeks of logs. |
 | `friend_message` | "The message for my friend" | Your exact format. Ask for the Spanish list and the model translates. |
-| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" | Time zones by city. |
+| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" | Time zones by city. |
 | `about_me` | (the model calls it at the start) | Rules, profile, targets, saved meals. |
 
 ## Weighing with bones

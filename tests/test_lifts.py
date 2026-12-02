@@ -113,5 +113,39 @@ class GymTest(unittest.TestCase):
         self.assertIn("reps and weight are needed", call("barbell row"))
 
 
+class TrainingWeekTest(unittest.TestCase):
+    def week(self, tracker, index=0):
+        return {d["date"][8:]: (d["gym"], d["cardio"]) for d in run(tracker.gym())["training"]["weeks"][index]["days"] if d["gym"] or d["cardio"]}
+
+    def test_what_each_day_was(self):
+        _, tracker = fresh()  # Tuesday, March 3; the sample log has "Gym: back" that day
+        run(tracker.log_workout("Gym: push and biceps, 1 h", day="2026-02-23"))
+        run(tracker.log_workout("Bike to work with a sprint", day="2026-02-24"))
+        run(tracker.log_workout("Cycling, 45 min", day="2026-02-24"))
+        run(tracker.log_workout("Swim, 30 min", day="2026-02-24"))
+        run(tracker.log_workout("Gym: arms, 1 h; Walk, 20 min", day="2026-02-25"))
+        run(tracker.log_lifts([{"exercise": "back squat", "reps": 5, "weight": 185}, {"exercise": "leg curl", "reps": 10, "weight": 90}], day="2026-02-27"))
+        self.assertEqual(self.week(tracker, 1), {
+            "23": (["Push"], []), "24": ([], ["Bike", "Swim"]), "25": (["Arms"], ["Walk"]), "27": (["Legs"], []),
+            "01": ([], ["Walk"]),  # in the sample log itself
+        })
+        self.assertEqual(run(tracker.gym())["training"]["weeks"][1]["gym_days"], 3)
+
+    def test_next_is_the_one_trained_longest_ago(self):
+        _, tracker = fresh()
+        for summary, day in (("Gym: legs", "2026-02-25"), ("Gym: push", "2026-03-01"), ("Gym: pull", "2026-03-02")):
+            run(tracker.log_workout(summary, day=day))
+        run(tracker.log_lifts([{"exercise": "leg press", "reps": 10, "weight": 450}], day="2026-02-25"))
+        text = run(tracker.lift_progress(day="next")).text
+        self.assertTrue(text.startswith("Next up is legs, last done 6 days ago. This week: 2 of 3 gym days. Legs, biggest first"), text)
+        run(tracker.log_workout("Gym: legs"))
+        self.assertEqual(run(tracker.gym())["training"]["next"]["day"], "push")
+
+    def test_the_goal_can_be_changed(self):
+        _, tracker = fresh()
+        self.assertIn("gym days 4", run(tracker.set_targets(gym_days=4)).text)
+        self.assertEqual(run(tracker.gym())["training"]["goal"], 4)
+
+
 if __name__ == "__main__":
     unittest.main()

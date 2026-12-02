@@ -654,11 +654,26 @@ class Tracker:
             ("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
              ((today - timedelta(days=60)).isoformat(),)),
         ])
-        return lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events))
+        gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events))
+        goal = (await self.targets()).gym_days
+        return {**gym, "training": lifts.training_week(workouts, sets, gym["last"], today, goal)}
 
     async def lift_progress(self, exercise: str | None = None, day: str | None = None) -> Reply:
         gym = await self.gym()
         found = gym["lifts"]
+        opening = ""
+        if day == "next" and not exercise:
+            training, this_week = gym["training"], gym["training"]["weeks"][0]
+            if not training["next"]:
+                return Reply("No push, pull or leg day logged yet, so start with any of them.", {"training": training})
+            day, last = training["next"]["day"], training["next"]["last"]
+            opening = f"Next up is {day}"
+            if last:
+                ago = (await self.today() - date.fromisoformat(last)).days
+                opening += f", last done {'today' if ago == 0 else 'yesterday' if ago == 1 else f'{ago} days ago'}"
+            else:
+                opening += ", not done yet"
+            opening += f". This week: {this_week['gym_days']} of {training['goal']} gym days. "
         if exercise:
             wanted = analytics.lift_name(exercise)
             kind = lifts.classify(wanted)
@@ -667,6 +682,8 @@ class Tracker:
             ]
         elif day:
             found = [x for x in found if x["day"] == day]
+        if opening and not found:
+            return Reply(opening + "No exercises logged for it yet.", {"lifts": {}, "training": gym["training"]})
         if not found or (exercise and not any(x["status"] == "logged" for x in found)):
             known = ", ".join(sorted(x["name"] for x in gym["lifts"] if x["status"] == "logged")) or "none yet"
             asked = f" for {analytics.lift_name(exercise)}" if exercise else f" for {day} day" if day else ""
@@ -702,7 +719,9 @@ class Tracker:
             parts.append(text + ".")
         if not exercise and gym["notes"]:
             parts.append(f"The owner's training note from {short(gym['notes'][0]['date'])}: {gym['notes'][0]['text']}")
-        return Reply(" ".join(parts), {"lifts": {x["name"]: x for x in found}, "last": gym["last"], "notes": gym["notes"]})
+        return Reply(opening + " ".join(parts), {
+            "lifts": {x["name"]: x for x in found}, "last": gym["last"], "notes": gym["notes"], "training": gym["training"],
+        })
 
     # --- fixing mistakes -----------------------------------------------------------
 
@@ -850,10 +869,24 @@ class Tracker:
 
     # --- settings and context ------------------------------------------------------------
 
+    async def save_settings(self, changes: dict[str, str]) -> None:
+        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        await self.store.batch([
+            (
+                "INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'owner', ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value, source = 'owner', updated_at = excluded.updated_at",
+                (key, value, stamp),
+            )
+            for key, value in changes.items()
+        ])
+        self._settings = None
+
     async def set_targets(self, target_kcal: int | None = None, protein_low: float | None = None,
                           protein_high: float | None = None, goal_kg: float | None = None,
-                          timezone_name: str | None = None) -> Reply:
+                          timezone_name: str | None = None, gym_days: int | None = None) -> Reply:
         changes: dict[str, str] = {}
+        if gym_days is not None:
+            changes["gym_days"] = str(max(1, min(7, int(gym_days))))
         if target_kcal is not None:
             changes["target_kcal"] = str(int(target_kcal))
         if protein_low is not None:
@@ -865,16 +898,7 @@ class Tracker:
             changes["timezone"] = zone_name(timezone_name)
         if not changes:
             return Reply("Nothing to change.", error=True)
-        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
-        await self.store.batch([
-            (
-                "INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'owner', ?) "
-                "ON CONFLICT (key) DO UPDATE SET value = excluded.value, source = 'owner', updated_at = excluded.updated_at",
-                (key, value, stamp),
-            )
-            for key, value in changes.items()
-        ])
-        self._settings = None
+        await self.save_settings(changes)
         return Reply("Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items()) + ".", changes)
 
     async def about(self) -> Reply:
@@ -905,8 +929,8 @@ class Tracker:
             "they said it. If they give grams or a count of something in their food list, leave kcal out and the "
             "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
             "After logging, tell them the running total and what is left (log_food returns it). Exercise is noted "
-            "with log_workout and never eaten back; gym sets with log_lifts. When they ask what to do on push, pull "
-            "or leg day, use lift_progress with that day. Morning weigh-ins go in with "
+            "with log_workout and never eaten back; gym sets with log_lifts. When they ask what to train, use "
+            "lift_progress with day 'next', or with the push, pull or leg day they name. Morning weigh-ins go in with "
             "log_weight; judge progress by the weekly average. 'My usual breakfast' and the like are saved meals "
             "(log_meal). For corrections use fix_entry or remove_entry with 'last'. When eating out, pass the "
             f"place. The daily target is {targets.kcal:,} kcal."
@@ -956,6 +980,8 @@ class Tracker:
             "workouts": workouts,
             "lifts": gym["lifts"],
             "gym": {"last": gym["last"], "notes": gym["notes"]},
+            "training": gym["training"],
+            "last_backup": (await self.settings()).get("last_backup"),
             "sources": [{"name": n, "kcal": k, "days": c} for n, k, c in analytics.calorie_sources(entries, names)[:10]],
             "week": {"text": speak_week(week, targets), **week_data(week)},
             "last_week": {"text": speak_week(last_week, targets), **week_data(last_week)},

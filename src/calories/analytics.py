@@ -34,6 +34,7 @@ class Targets:
     goal_kg: float | None = None
     maintenance_low: float | None = None
     maintenance_high: float | None = None
+    gym_days: int = 3  # a week
     zone: str = DEFAULT_ZONE
     friend_format: str = DEFAULT_FRIEND_FORMAT
     limits: list[dict] = field(default_factory=list)
@@ -60,6 +61,8 @@ def targets_from(settings: dict[str, str]) -> Targets:
     targets.maintenance_low, targets.maintenance_high = _range(settings.get("maintenance_kcal"))
     if settings.get("goal_kg"):
         targets.goal_kg = _range(settings["goal_kg"])[0]
+    if settings.get("gym_days"):
+        targets.gym_days = int(float(settings["gym_days"]))
     targets.zone = settings.get("timezone") or DEFAULT_ZONE
     targets.friend_format = settings.get("friend_message_format") or DEFAULT_FRIEND_FORMAT
     try:

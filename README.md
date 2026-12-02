@@ -41,7 +41,8 @@ flowchart LR
 - **The dashboard** (`web/`) is one page with no libraries: today against the target, the
   weigh-ins and their 7-day average with notes that explain a jump (starting creatine, the
   first gym day, a salty meal), four weeks of calories with the likely range on each bar, the
-  weekly review, where the calories went, and the food list.
+  weekly review, where the calories went, and the food list. A Gym tab has the training week (what
+  each day was, what is next) and every lift by push, pull and legs.
 - **The importer** (`parse.py`, `importer.py`, `checks.py`) reads the Markdown log a chat
   exports, checks it (every day adds up, the summary agrees with the detail, weekdays match
   dates, no entry under its own label) and turns it into rows. **The exporter** (`export.py`)
@@ -62,6 +63,7 @@ flowchart LR
 | "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
 | "The message for my friend" | the end-of-day totals in your exact format |
 | "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
+| "What should I train today?" | `lift_progress`: the day trained longest ago, and how many gym days this week has |
 | "What do I do on pull day?" | `lift_progress`: the day's exercises, biggest first, with your best sets and your own plan |
 | "The usual at Kabob House" | the dish saved with that place, counted the same way every time |
 
@@ -72,8 +74,9 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 131 tests
+python -m unittest discover -s tests -t .            # 139 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
+python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost
 python cli.py stdio                                  # the connector for a local MCP client
 python cli.py export                                 # the whole log as Markdown

@@ -24,6 +24,7 @@ let token = readToken();
 
 function showLogin(message) {
   $("dashboard").hidden = true;
+  $("tabs").hidden = true;
   $("login").hidden = false;
   $("login-error").textContent = message || "";
 }
@@ -168,6 +169,7 @@ async function load() {
     data = await api("/api/overview");
     $("login").hidden = true;
     $("dashboard").hidden = false;
+    $("tabs").hidden = false;
     render();
   } catch (error) {
     if (error.message === "token") showLogin("That token didn't work.");
@@ -176,6 +178,39 @@ async function load() {
     document.body.classList.remove("loading");
   }
 }
+
+// --- tabs ----------------------------------------------------------------------
+
+const TABS = ["today", "gym", "weight", "food"];
+const scrolled = {}; // each tab keeps its place
+let tab = null;
+
+function drawCharts() {
+  // A chart is as wide as its card, so it is drawn when its tab is showing.
+  if (tab === "weight") drawWeight();
+  if (tab === "food") drawCalories();
+}
+
+function showTab(name) {
+  if (name === tab) {
+    window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    return;
+  }
+  if (tab) scrolled[tab] = window.scrollY;
+  tab = name;
+  for (const panel of document.querySelectorAll(".tab")) panel.hidden = panel.dataset.tab !== name;
+  for (const button of document.querySelectorAll("#tabs button")) {
+    if (button.dataset.go === name) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  // In the address, so that a reload (a new version of the page) comes back to the same tab.
+  history.replaceState(null, "", name === "today" ? location.pathname : `#${name}`);
+  if (data) drawCharts();
+  window.scrollTo(0, scrolled[name] || 0);
+}
+
+for (const button of document.querySelectorAll("#tabs button")) button.addEventListener("click", () => showTab(button.dataset.go));
+showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today");
 
 // --- helpers -----------------------------------------------------------------
 
@@ -370,9 +405,10 @@ function render() {
     list.appendChild(li);
   }
 
-  drawWeight();
-  drawCalories();
+  drawCharts();
   drawWeek();
+  drawTraining();
+  drawBackup();
   drawSources();
   drawLifts();
   drawFoods();
@@ -457,6 +493,59 @@ function drawWeek() {
   }));
 }
 
+const daysAgo = (d) => {
+  const ago = Math.round((parseDay(data.today) - parseDay(d)) / 864e5);
+  return ago === 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`;
+};
+
+// Which day comes next, how many this week, and what each day of the last two weeks was.
+function drawTraining() {
+  const { next, weeks, goal } = data.training;
+  const make = (tag, cls, content) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (content != null) node.textContent = content;
+    return node;
+  };
+  const button = $("next-day");
+  button.textContent = next ? next.day[0].toUpperCase() + next.day.slice(1) : "Any day";
+  button.disabled = !next;
+  button.onclick = () => next && $(`gym-${next.day}`)?.scrollIntoView({ behavior: "smooth" });
+  $("next-note").textContent = !next ? "Nothing logged yet" : next.last ? `Last done ${daysAgo(next.last)}` : "Not done yet";
+  const done = weeks[0].gym_days;
+  $("gym-days").replaceChildren(document.createTextNode(String(done)), make("span", "", ` of ${goal}`));
+  $("gym-pips").replaceChildren(...Array.from({ length: Math.max(goal, done) }, (_, i) => make("span", i < done ? "done" : "")));
+
+  $("training-weeks").replaceChildren(...weeks.map((week, index) => {
+    const box = make("div", "train-week");
+    const heading = make("h3", "", index === 0 ? "This week" : "Last week");
+    heading.appendChild(make("span", "", `${week.gym_days} gym day${week.gym_days === 1 ? "" : "s"}`));
+    const list = make("ul", "train-days");
+    list.append(...week.days.map((day) => {
+      const item = make("li", day.date === data.today ? "today" : day.date > data.today ? "ahead" : "");
+      const all = [...day.gym, ...day.cardio];
+      item.setAttribute("aria-label", `${dayLabel(day.date)}: ${all.join(", ") || (day.date > data.today ? "not yet" : "rest")}`);
+      item.append(
+        make("div", "dow", dayLabel(day.date, { weekday: "short" }).replace(".", "")),
+        make("div", "dom", String(parseDay(day.date).getDate())),
+        ...day.gym.map((name) => make("span", "act gym", name)),
+        ...day.cardio.map((name) => make("span", "act", name)),
+      );
+      return item;
+    }));
+    box.append(heading, list);
+    return box;
+  }));
+  legend($("training-legend"), [["box gym", null, "Gym"], ["box", null, "Other activity"]]);
+}
+
+function drawBackup() {
+  const last = data.last_backup;
+  const old = !last || (parseDay(data.today) - parseDay(last)) / 864e5 > 14;
+  $("backed-up").textContent = last ? `Backed up to your computer ${daysAgo(last)}${old ? ". Turn the computer on to make a new one" : ""}` : "No backup on your computer yet";
+  $("backed-up").classList.toggle("warn", old);
+}
+
 // Push, pull and legs, in the order the server gives: the biggest compound lift first.
 function drawLifts() {
   const shortDay = (d) => dayLabel(d, { month: "short", day: "numeric" });
@@ -500,17 +589,19 @@ function drawLifts() {
     return box;
   };
 
+  const following = data.training.next && data.training.next.day;
   const groups = [["push", "Push"], ["pull", "Pull"], ["legs", "Legs"], ["other", "Other"]]
     .map(([day, title]) => [day, title, data.lifts.filter((lift) => lift.day === day)])
     .filter(([, , lifts]) => lifts.length);
   $("lifts").replaceChildren(...groups.map(([day, title, lifts]) => {
     const group = el("div", "gym-day");
-    const heading = el("h3", "", title);
+    group.id = `gym-${day}`;
+    const heading = el("h3");
+    const label = el("div", "", title);
+    if (day === following) label.appendChild(el("span", "tag", "Next up"));
+    heading.appendChild(label);
     const last = data.gym.last[day];
-    if (last) {
-      const ago = Math.round((parseDay(data.today) - parseDay(last)) / 864e5);
-      heading.appendChild(el("span", "", `Last on ${shortDay(last)}, ${ago === 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`}`));
-    }
+    if (last) heading.appendChild(el("span", "", `Last on ${shortDay(last)}, ${daysAgo(last)}`));
     group.append(heading, ...lifts.map(drawLift));
     return group;
   }));
@@ -834,7 +925,7 @@ $("log-form").addEventListener("submit", (event) => {
 let resizeTimer;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => data && (drawWeight(), drawCalories()), 150);
+  resizeTimer = setTimeout(() => data && drawCharts(), 150);
 });
 
 load();

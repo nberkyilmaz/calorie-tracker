@@ -26,7 +26,7 @@ DEFAULT_DB = DATA / "calories.db"
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
+    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="calories", description="The calorie log, kept somewhere permanent.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -50,6 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     schema = commands.add_parser("schema-sql", help="write the schema alone, to bring D1 up to date (new tables only)")
     schema.add_argument("--out", type=Path, default=DATA / "schema.sql")
 
+    back = commands.add_parser("backup", help="save a checked copy of the live database in data/backups/")
+    back.add_argument("--url", help="the Worker's address; defaults to the one in data/.url")
+    back.add_argument("--out", type=Path, default=DATA / "backups")
+    back.add_argument("--tries", type=int, default=5, help="the network may not be up yet when a schedule runs this")
+
     serve = commands.add_parser("serve", help="run the connector and the dashboard on this machine")
     serve.add_argument("--db", type=Path, default=DEFAULT_DB)
     serve.add_argument("--port", type=int, default=8787)
@@ -70,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_bytes("".join(f"{statement};\n" for statement in schema_statements()).encode("utf-8"))
         print(f"Wrote {_shown(args.out)}")
         return 0
+    if args.command == "backup":
+        return _backup(args)
     if args.command == "serve":
         from .local import serve as run_server
 
@@ -114,6 +121,48 @@ async def _export(args: argparse.Namespace) -> int:
     store.close()
     print(f"Wrote {_shown(out)}")
     return 0
+
+
+def _backup(args: argparse.Namespace) -> int:
+    import json
+    import time
+    from datetime import datetime
+    from urllib.request import Request, urlopen
+
+    from .backup import copy
+
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    def note(line: str) -> None:
+        if sys.stdout:  # None when a schedule runs it without a window
+            print(line)
+        with (args.out / "backup.log").open("a", encoding="utf-8") as log:
+            log.write(f"{datetime.now():%Y-%m-%d %H:%M} {line}\n")
+
+    try:
+        url = (args.url or (DATA / ".url").read_text(encoding="utf-8")).strip().rstrip("/")
+        token = (DATA / ".token").read_text(encoding="utf-8").strip()
+    except OSError as error:
+        note(f"FAILED: {error}")
+        return 2
+
+    def call(path: str, method: str = "GET") -> dict:
+        headers = {"Authorization": f"Bearer {token}", "User-Agent": "calorie-tracker-backup"}
+        with urlopen(Request(url + path, headers=headers, method=method), timeout=60) as response:
+            return json.loads(response.read())
+
+    for attempt in range(1, args.tries + 1):
+        try:
+            out = args.out / f"calories-{date.today()}.db"
+            saved = copy(call, out)
+            call("/api/backup", "POST")
+            note(f"Saved {_shown(out)}: {saved['entries']} entries, {saved['weigh_ins']} weigh-ins, {saved['lifts']} sets")
+            return 0
+        except Exception as error:  # any failure has to end up in the log, whatever it is
+            note(f"FAILED (try {attempt} of {args.tries}): {type(error).__name__}: {error}")
+            if attempt < args.tries:
+                time.sleep(60)
+    return 1
 
 
 def _seed_sql(args: argparse.Namespace) -> int:

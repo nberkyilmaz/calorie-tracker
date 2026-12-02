@@ -13,6 +13,12 @@
 </head>
 <body>
   <div class="pull" id="pull" role="status"></div>
+  <nav class="tabs" id="tabs" aria-label="Sections" hidden>
+    <button type="button" data-go="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16M12 8v4l3 2"/></svg>Today</button>
+    <button type="button" data-go="gym"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10"/></svg>Gym</button>
+    <button type="button" data-go="weight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M4 8l5 4l4-2l7 6"/></svg>Weight</button>
+    <button type="button" data-go="food"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v5a2.5 2.5 0 0 0 5 0V4M8.5 11.5V20M17 20V4c-2 1.5-3 4.5-3 8h3"/></svg>Food</button>
+  </nav>
   <main id="app">
     <section class="login card" id="login" hidden>
       <h1>Calorie tracker</h1>
@@ -31,29 +37,64 @@
         <span class="when" id="when"></span>
       </header>
 
-      <div class="grid">
-        <section class="card" aria-labelledby="today-title">
-          <h2 id="today-title">Today</h2>
-          <div class="hero"><span class="value" id="today-kcal">0</span><span class="of" id="today-of"></span></div>
-          <div class="meter" id="today-meter" role="meter" aria-label="Calories against today's target"><span></span></div>
-          <div class="meter-note" id="today-note"></div>
-          <div class="tiles" id="today-tiles"></div>
-          <dl class="facts" id="today-facts"></dl>
-          <ul class="items" id="today-items"></ul>
-        </section>
-
-        <section class="card" aria-labelledby="log-title">
-          <h2 id="log-title">Log food</h2>
-          <p class="sub">Type it the way you'd say it. Leave the calories out for anything in your food list and the label is used: <em>Sukkary dates, 3</em> or <em>Apple: 95</em>.</p>
-          <form class="log" id="log-form">
-            <label class="sr-only" for="log-input">Food</label>
-            <input type="text" id="log-input" placeholder="Liberté Greek yoghurt, 150 g" autocomplete="off">
-            <button class="primary" type="submit">Log</button>
-          </form>
-          <div class="reply" id="log-reply" aria-live="polite"></div>
-        </section>
-
+      <div class="tab" data-tab="today">
         <div class="grid two">
+          <section class="card" aria-labelledby="today-title">
+            <h2 id="today-title">Today</h2>
+            <div class="hero"><span class="value" id="today-kcal">0</span><span class="of" id="today-of"></span></div>
+            <div class="meter" id="today-meter" role="meter" aria-label="Calories against today's target"><span></span></div>
+            <div class="meter-note" id="today-note"></div>
+            <div class="tiles" id="today-tiles"></div>
+            <dl class="facts" id="today-facts"></dl>
+            <ul class="items" id="today-items"></ul>
+          </section>
+
+          <div class="grid stack">
+            <section class="card" aria-labelledby="log-title">
+              <h2 id="log-title">Log food</h2>
+              <p class="sub">Type it the way you'd say it. Leave the calories out for anything in your food list and the label is used: <em>Sukkary dates, 3</em> or <em>Apple: 95</em>.</p>
+              <form class="log" id="log-form">
+                <label class="sr-only" for="log-input">Food</label>
+                <input type="text" id="log-input" placeholder="Liberté Greek yoghurt, 150 g" autocomplete="off">
+                <button class="primary" type="submit">Log</button>
+              </form>
+              <div class="reply" id="log-reply" aria-live="polite"></div>
+            </section>
+
+            <section class="card week" aria-labelledby="week-title">
+              <h2 id="week-title">This week and last week</h2>
+              <p class="sub" id="week-sub"></p>
+              <table class="weeks" id="weeks"></table>
+              <div id="week-notice"></div>
+              <details class="more"><summary>In words</summary><div id="week-words"></div></details>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab" data-tab="gym" hidden>
+        <div class="grid">
+          <section class="card" aria-labelledby="training-title">
+            <h2 id="training-title">Training week</h2>
+            <div class="next-up">
+              <div><div class="label">Next up</div><button class="value" id="next-day" type="button"></button><div class="note" id="next-note"></div></div>
+              <div class="goal"><div class="label">Gym days this week</div><div class="value" id="gym-days"></div><div class="pips" id="gym-pips"></div></div>
+            </div>
+            <div id="training-weeks"></div>
+            <div class="legend" id="training-legend"></div>
+          </section>
+
+          <section class="card gym" aria-labelledby="lifts-title">
+            <h2 id="lifts-title">Gym lifts</h2>
+            <p class="sub">Biggest lifts first. The number on the right is the most you could likely lift once, estimated from your best set.</p>
+            <div id="gym-notes"></div>
+            <div id="lifts"></div>
+          </section>
+        </div>
+      </div>
+
+      <div class="tab" data-tab="weight" hidden>
+        <div class="grid">
           <section class="card" aria-labelledby="weight-title">
             <h2 id="weight-title">Weight</h2>
             <p class="sub" id="weight-sub"></p>
@@ -63,41 +104,27 @@
             <p class="plain" id="weight-progress"></p>
             <details class="table"><summary>Table</summary><table id="weight-table"></table></details>
           </section>
-
-          <section class="card" aria-labelledby="kcal-title">
-            <h2 id="kcal-title">Calories</h2>
-            <p class="sub" id="kcal-sub"></p>
-            <div class="chart" id="kcal-chart"></div>
-            <div class="legend" id="kcal-legend"></div>
-            <details class="table"><summary>Table</summary><table id="kcal-table"></table></details>
-          </section>
         </div>
+      </div>
 
-        <div class="grid two">
-          <section class="card week" aria-labelledby="week-title">
-            <h2 id="week-title">This week and last week</h2>
-            <p class="sub" id="week-sub"></p>
-            <table class="weeks" id="weeks"></table>
-            <div id="week-notice"></div>
-            <details class="more"><summary>In words</summary><div id="week-words"></div></details>
-          </section>
-
-          <section class="card wide gym" aria-labelledby="lifts-title">
-            <h2 id="lifts-title">Gym lifts</h2>
-            <p class="sub">Biggest lifts first. The number on the right is the most you could likely lift once, estimated from your best set.</p>
-            <div id="gym-notes"></div>
-            <div id="lifts"></div>
-          </section>
-
-          <section class="card" aria-labelledby="sources-title">
-            <h2 id="sources-title">Where the calories went</h2>
-            <p class="sub">Last 60 days, grouped by food.</p>
-            <div class="sources" id="sources"></div>
-          </section>
-
-        </div>
-
+      <div class="tab" data-tab="food" hidden>
         <div class="grid">
+          <div class="grid two">
+            <section class="card" aria-labelledby="kcal-title">
+              <h2 id="kcal-title">Calories</h2>
+              <p class="sub" id="kcal-sub"></p>
+              <div class="chart" id="kcal-chart"></div>
+              <div class="legend" id="kcal-legend"></div>
+              <details class="table"><summary>Table</summary><table id="kcal-table"></table></details>
+            </section>
+
+            <section class="card" aria-labelledby="sources-title">
+              <h2 id="sources-title">Where the calories went</h2>
+              <p class="sub">Last 60 days, grouped by food.</p>
+              <div class="sources" id="sources"></div>
+            </section>
+          </div>
+
           <section class="card foods" aria-labelledby="foods-title">
             <h2 id="foods-title">Your foods</h2>
             <p class="sub">Labels you read out, and your rules of thumb. Add one by voice: "save this label".</p>
@@ -108,16 +135,17 @@
             <p class="sub">"Log my usual breakfast" logs the whole thing.</p>
             <ul id="meals"></ul>
           </section>
-        </div>
 
-        <details class="checks" id="checks-box">
-          <summary>Checks from the last import</summary>
-          <ul id="checks"></ul>
-        </details>
+          <details class="checks" id="checks-box">
+            <summary>Checks from the last import</summary>
+            <ul id="checks"></ul>
+          </details>
+        </div>
       </div>
 
       <footer>
         <span id="updated"></span>
+        <span id="backed-up"></span>
         <button class="link" id="refresh" type="button">Refresh</button>
         <button class="link" id="download" type="button">Download the log (Markdown)</button>
         <button class="link" id="copy-link" type="button">Copy my link (for the home screen app)</button>

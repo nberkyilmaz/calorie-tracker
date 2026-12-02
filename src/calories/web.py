@@ -3,6 +3,7 @@
     POST /mcp/<token>     the connector (Streamable HTTP; the token can also come as a Bearer header on /mcp)
     GET  /api/overview    everything the dashboard draws          (Bearer token)
     GET  /api/export      the whole log as Markdown, readable and importable again (Bearer token)
+    GET  /api/backup      every table, a page at a time, for `cli.py backup`; POST once the copy is checked
     GET  /api/nudge       the evening note, as the 9 pm push would send it (Bearer token)
     POST /api/tool        run one tool by name, from the dashboard (Bearer token)
     GET  /health          is it up
@@ -15,9 +16,9 @@ from __future__ import annotations
 import hmac
 import json
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from . import tools
+from . import backup, tools
 from .export import export_markdown
 from .mcp import handle_post
 from .service import Tracker
@@ -75,6 +76,16 @@ async def route(method: str, url: str, header: Header, body: str, store: Store, 
                 "content-disposition": f'attachment; filename="calorie-log-{stamp}.md"',
                 "cache-control": "no-store",
             }, text
+        if path == "/api/backup" and method == "GET":
+            query = parse_qs(urlsplit(url).query)
+            after = query.get("after", ["0"])[0]
+            page = await backup.dump(store, query.get("table", [None])[0], int(after) if after.isdigit() else 0)
+            return _json(200, page) if page else _json(404, {"error": "no such table"})
+        if path == "/api/backup" and method == "POST":
+            # A copy was made and checked: the dashboard says how old it is.
+            stamp = (await tracker.today()).isoformat()
+            await tracker.save_settings({"last_backup": stamp})
+            return _json(200, {"last_backup": stamp})
         if path == "/api/nudge" and method == "GET":
             note = await tracker.evening_note()
             return _json(200, {"text": note.text, "due": await tracker.nudge_due()})

@@ -7,7 +7,9 @@ the order to train them in, and the order they are shown in.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
 
 from .analytics import estimated_max
@@ -108,6 +110,73 @@ def mentioned(text: str) -> list[Exercise]:
     return list(dict.fromkeys(e for _, _, e in sorted(taken, key=lambda s: s[0]) if not e.generic))
 
 
+# The days a gym session says it was, then the other names people give one.
+_DAY_WORDS = [("push", "Push", r"\bpush\b"), ("pull", "Pull", r"\bpull\b"), ("legs", "Legs", r"\blegs?\b")]
+_OTHER_GYM = [
+    ("Full", r"\bfull[- ]body\b"), ("Upper", r"\bupper\b"), ("Lower", r"\blower\b"), ("Arms", r"\barms?\b|\bbiceps?\b|\btriceps?\b"),
+    ("Back", r"\bback\b"), ("Chest", r"\bchest\b"), ("Delts", r"\bshoulders?\b"), ("Core", r"\bcore\b|\babs\b"),
+]
+_CARDIO = [
+    ("Walk", r"walk"), ("Run", r"\brun|jog"), ("Bike", r"bike|cycl|spin"), ("Swim", r"swim"), ("Soccer", r"soccer|football"),
+    ("Hike", r"hik(?:e|ing)"), ("Yoga", r"yoga|stretch"), ("Tennis", r"tennis"), ("Bowling", r"bowling"), ("Skate", r"skat"),
+]
+
+
+def gym_parts(summary: str) -> list[str]:
+    """The gym sessions in a workout's summary ('Gym: arms, 1 h; Walk, 30 min' has one)."""
+    return [part.strip() for part in summary.split(";") if part.strip().lower().startswith("gym")]
+
+
+def _gym_labels(part: str, details: str, sets: list[dict[str, Any]]) -> list[str]:
+    if named := [label for _, label, pattern in _DAY_WORDS if re.search(pattern, part, re.I)]:
+        return named
+    logged = [classify(name) for name in {row["exercise"] for row in sets}]
+    votes = Counter()
+    for exercise in [e for e in logged if e] or []:
+        votes[exercise.day] += 2 if exercise.compound else 1
+    if not votes:
+        if other := next((label for label, pattern in _OTHER_GYM if re.search(pattern, part, re.I)), None):
+            return [other]
+        for exercise in mentioned(details):
+            votes[exercise.day] += 2 if exercise.compound else 1
+    return [votes.most_common(1)[0][0].capitalize()] if votes else ["Gym"]
+
+
+def _cardio_label(part: str) -> str:
+    found = [(m.start(), label) for label, pattern in _CARDIO if (m := re.search(pattern, part, re.I))]
+    return min(found)[1] if found else "Other"
+
+
+def training_week(
+    workouts: list[dict[str, Any]], sets: list[dict[str, Any]], last: dict[str, str], today: date, goal: int
+) -> dict[str, Any]:
+    """This week and last week, day by day, and which of push, pull and legs is next: the one
+    trained longest ago, so that a missed day moves the order along instead of breaking it."""
+    def day_of(when: date) -> dict[str, Any]:
+        key = when.isoformat()
+        done = [w for w in workouts if w["date"] == key]
+        lifted = [s for s in sets if s["date"] == key]
+        gym: list[str] = []
+        cardio: list[str] = []
+        for workout in done:
+            for part in workout["summary"].split(";"):
+                if part.strip().lower().startswith("gym"):
+                    gym += _gym_labels(part, workout.get("details") or "", lifted)
+                elif part.strip():
+                    cardio.append(_cardio_label(part))
+        if lifted and not gym:
+            gym = _gym_labels("", "", lifted)
+        return {"date": key, "gym": list(dict.fromkeys(gym)), "cardio": list(dict.fromkeys(cardio))}
+
+    weeks = []
+    monday = today - timedelta(days=today.weekday())
+    for start in (monday, monday - timedelta(days=7)):
+        days = [day_of(start + timedelta(days=i)) for i in range(7)]
+        weeks.append({"start": start.isoformat(), "days": days, "gym_days": sum(1 for d in days if d["gym"])})
+    following = min(("push", "pull", "legs"), key=lambda d: last.get(d, "")) if last else None
+    return {"goal": goal, "weeks": weeks, "next": {"day": following, "last": last.get(following)} if following else None}
+
+
 def is_assisted(name: str) -> bool:
     return "assisted" in name.lower() and "unassisted" not in name.lower()
 
@@ -195,7 +264,7 @@ def build(
         if name not in by_lift:
             add(name, status="goal", estimated_max=None)
 
-    gym = [w for w in workouts if w["summary"].lower().startswith("gym")]
+    gym = [w for w in workouts if gym_parts(w["summary"])]
     for workout in sorted(gym, key=lambda w: w["date"], reverse=True):
         for exercise in mentioned(f"{workout['summary']}. {workout.get('details') or ''}"):
             if exercise.name not in covered:
@@ -213,7 +282,7 @@ def build(
         if lift.get("last_date") and exercise and exercise.compound:
             last[lift["day"]] = max(last.get(lift["day"], ""), lift["last_date"])
     for workout in gym:
-        for day, word in (("push", "push"), ("pull", "pull"), ("legs", "leg")):
-            if re.search(rf"\b{word}s?\b", workout["summary"], re.I):
+        for day, _, pattern in _DAY_WORDS:
+            if any(re.search(pattern, part, re.I) for part in gym_parts(workout["summary"])):
                 last[day] = max(last.get(day, ""), workout["date"])
     return {"lifts": sorted(lifts, key=order), "last": last, "notes": notes}

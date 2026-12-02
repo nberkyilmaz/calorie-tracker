@@ -93,8 +93,71 @@ main {
   max-width: 960px;
   margin: 0 auto;
   padding: calc(16px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px))
-    calc(48px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    calc(88px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
 }
+
+/* The four sections: a bar at the bottom of a phone, a row at the top of a computer. */
+[hidden] { display: none !important; }
+nav.tabs {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 4;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--surface);
+  border-top: 1px solid var(--ring);
+  padding: 4px max(8px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(8px, env(safe-area-inset-left, 0px));
+}
+nav.tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 50px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink-2);
+  padding: 6px 4px;
+  font-size: 12px;
+  -webkit-tap-highlight-color: transparent;
+}
+nav.tabs svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+nav.tabs button[aria-current] { color: var(--series-1); font-weight: 650; }
+.grid.stack { align-content: start; }
+@media (min-width: 760px) {
+  nav.tabs { position: static; display: flex; gap: 4px; max-width: 960px; margin: 12px auto 0; padding: 0 16px; background: none; border: 0; }
+  nav.tabs button { flex-direction: row; gap: 8px; min-height: 0; padding: 8px 14px; font-size: 15px; }
+  nav.tabs button[aria-current] { background: var(--surface); box-shadow: 0 0 0 1px var(--ring); }
+  nav.tabs svg { width: 20px; height: 20px; }
+  main { padding-bottom: 48px; }
+}
+
+/* The training week */
+.next-up { display: flex; justify-content: space-between; gap: 16px; margin: 10px 0 18px; }
+.next-up .label { font-size: 13px; color: var(--ink-2); }
+.next-up .value { display: block; font-size: 34px; font-weight: 650; line-height: 1.15; letter-spacing: -0.01em; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink); text-align: left; }
+.next-up .note { font-size: 13px; color: var(--ink-2); }
+.next-up .goal .value span { font-size: 16px; font-weight: 400; color: var(--ink-2); letter-spacing: 0; }
+.pips { display: flex; gap: 4px; margin-top: 6px; }
+.pips span { width: 22px; height: 6px; border-radius: 999px; background: var(--track); }
+.pips span.done { background: var(--series-1); }
+.train-week + .train-week { margin-top: 16px; }
+.train-week h3 { display: flex; justify-content: space-between; margin: 0 0 6px; font-size: 13px; font-weight: 650; }
+.train-week h3 span { font-weight: 400; color: var(--ink-2); }
+.train-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; list-style: none; margin: 0; padding: 0; }
+.train-days li { min-height: 78px; border: 1px solid var(--grid); border-radius: 8px; padding: 4px 2px; text-align: center; font-size: 11px; }
+.train-days li.today { border-color: var(--series-1); }
+.train-days .dow { color: var(--ink-2); line-height: 1.2; }
+.train-days .dom { color: var(--muted); margin-bottom: 4px; line-height: 1.2; }
+.train-days li.ahead .dow, .train-days li.ahead .dom { opacity: 0.6; }
+.act { display: block; border-radius: 5px; padding: 2px 0; margin-top: 3px; line-height: 1.25; white-space: nowrap; overflow: hidden; overflow-wrap: normal; border: 1px solid var(--axis); color: var(--ink-2); }
+.act.gym { background: #2a78d6; border-color: #2a78d6; color: #fff; font-weight: 650; }
+.legend .box { width: 14px; height: 12px; border-radius: 3px; border: 1px solid var(--axis); display: inline-block; }
+.legend .box.gym { background: #2a78d6; border-color: #2a78d6; }
+.gym-day { scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 8px); }
+.gym-day h3 .tag { font-size: 12px; font-weight: 600; color: #fff; background: #2a78d6; border-radius: 999px; padding: 1px 9px; margin-left: 8px; vertical-align: 2px; }
+@media (max-width: 350px) { .act { font-size: 9.5px; letter-spacing: -0.02em; } }
 header.top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 16px; }
 header.top h1 { font-size: 20px; margin: 0; font-weight: 650; }
 header.top .when { color: var(--ink-2); font-size: 14px; }
@@ -232,8 +295,6 @@ details.more summary, details.checks summary { color: var(--ink-2); cursor: poin
 details.more p { margin: 8px 0 0; color: var(--ink-2); }
 
 @media (min-width: 760px) {
-  .card.wide { grid-column: 1 / -1; }
-  .card.gym { order: 1; }
   #lifts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }
 }
 .gym-day { margin-top: 18px; }
@@ -271,6 +332,7 @@ details.more p { margin: 8px 0 0; color: var(--ink-2); }
 .login form { display: flex; gap: 8px; }
 .login form input { flex: 1; min-width: 0; }
 .login form button, form.log button { flex: none; white-space: nowrap; }
+footer .warn { color: var(--ink); }
 footer { color: var(--muted); font-size: 12px; margin-top: 24px; display: flex; gap: 16px; flex-wrap: wrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .loading main { opacity: 0.6; }

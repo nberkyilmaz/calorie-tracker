@@ -78,3 +78,23 @@ Subscribe to the same topic in the ntfy app. To see what tonight's push would sa
 - A new table in `schema.sql`: `python cli.py schema-sql`, then `d1 execute` as above.
   Changing a column needs an `ALTER TABLE` by hand.
 - A leaked link: make a new token and `secret put` it again; update the connector's URL.
+
+## Backups
+
+Put the Worker's address in `data/.url` (the token is already in `data/.token`), then:
+
+```sh
+python cli.py backup
+```
+
+It saves `data/backups/calories-<date>.db` and a line in `data/backups/backup.log`. To run it every
+week on Windows, in PowerShell from the repository:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute (Get-Command pythonw).Source -Argument 'cli.py backup' -WorkingDirectory $PWD
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 8pm
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RunOnlyIfNetworkAvailable
+Register-ScheduledTask -TaskName 'Calorie tracker backup' -Action $action -Trigger $trigger -Settings $settings
+```
+
+To look inside a copy: `python cli.py serve --db data/backups/calories-<date>.db`.

@@ -234,13 +234,15 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the "
             "owner's goal (such as a 225 lb bench). With day, what to do on push, pull or leg day: its exercises "
-            "from the biggest compound lift to the smallest, the last numbers for each, and the owner's training note."
+            "from the biggest compound lift to the smallest, the best numbers for each, and the owner's training note. "
+            "Day 'next' picks the one trained longest ago ('what should I train today?') and says how many gym days "
+            "this week has."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "exercise": {"type": "string", "description": "One lift, or leave out for all."},
-                "day": {"type": "string", "enum": ["push", "pull", "legs"]},
+                "day": {"type": "string", "enum": ["next", "push", "pull", "legs"]},
             },
         },
         "annotations": {"readOnlyHint": True},
@@ -354,7 +356,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "set_targets",
         "title": "Change targets",
-        "description": "Change the daily calorie target, the protein range, the goal weight or the time zone (a city works: 'Calgary').",
+        "description": "Change the daily calorie target, the protein range, the goal weight, the gym days a week or the time zone (a city works: 'Calgary').",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -362,6 +364,7 @@ TOOLS: list[dict[str, Any]] = [
                 "protein_low": NUMBER,
                 "protein_high": NUMBER,
                 "goal_kg": NUMBER,
+                "gym_days": {"type": "integer", "description": "How many gym days a week to aim for."},
                 "timezone": {"type": "string"},
             },
         },
@@ -510,6 +513,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "set_targets": lambda t, a: t.set_targets(
         int(_number(a, "target_kcal")) if a.get("target_kcal") is not None else None,
         _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
+        int(_number(a, "gym_days")) if a.get("gym_days") is not None else None,
     ),
     "about_me": lambda t, a: t.about(),
 }
