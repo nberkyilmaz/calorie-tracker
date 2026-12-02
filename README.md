@@ -91,3 +91,7 @@ Deploying your own (a D1 database, a secret, `wrangler deploy`, adding the conne
 The log is health data. `data/` is ignored by git, the tests run on a made-up log
 (`tests/fixtures/sample-log.md`), and nothing real is ever committed. The connector and the
 API need a 256-bit token; without one configured, the Worker answers nothing but `/health`.
+
+## Licence
+
+[MIT](LICENSE).
