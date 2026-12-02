@@ -18,9 +18,9 @@ and fibre when it can, and never eat exercise back.
 | `save_food` | "The label says 90 per 125 grams, 13 protein" | Or a rule of thumb, with basis "estimate". |
 | `log_weight` | "168.6 this morning" | Morning weigh-ins feed the trend; others are kept but not used. |
 | `log_workout` | "Leg day: leg press 4 by 10 at five plates" | Never eaten back. |
-| `log_lifts` | "Bench, three sets of eight at 135" | Total weight in lb unless kg is said. Answers with the estimated one-rep max, a new best, the gap to the goal. |
-| `lift_progress` | "How's my bench going?" | Best set, change since the first session, distance to the goal. |
-| `log_event` | "I started creatine today" | Shown on the weight chart. |
+| `log_lifts` | "Bench, three sets of eight at 135" | Total weight in lb unless kg is said. No weight needed for chin-ups, pull-ups, dips and push-ups; on an assisted machine, say how much it helps. Answers with the estimated one-rep max, a new best, the gap to the goal. |
+| `lift_progress` | "How's my bench going?" | Best set, change since the first session, distance to the goal. With a day ("What do I do on pull day?"): its exercises, biggest first, and your training note. |
+| `log_event` | "I started creatine today" | Shown on the weight chart. A note about training ("Note for the gym: my lats are weak. Plan: chin-ups first") goes with the lifts, and the exercises after "plan" are listed as planned. |
 | `fix_entry` | "That was four dates, not three" | `last`, or the number from the day's detail. |
 | `remove_entry` | "Take the cookie off" | Soft delete. |
 | `what_fits` | "What can I still have?" | Your own foods, protein first when you're short, skipping anything past a weekly limit. |

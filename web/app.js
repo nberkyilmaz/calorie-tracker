@@ -457,44 +457,64 @@ function drawWeek() {
   }));
 }
 
+// Push, pull and legs, in the order the server gives: the biggest compound lift first.
 function drawLifts() {
   const shortDay = (d) => dayLabel(d, { month: "short", day: "numeric" });
-  // The lifts with a goal first, then the latest trained.
-  const lifts = [...data.lifts].sort((a, b) =>
-    (b.goal ? 1 : 0) - (a.goal ? 1 : 0) || (b.last_date || "").localeCompare(a.last_date || "") || a.name.localeCompare(b.name));
-  $("lifts").replaceChildren(...lifts.map((lift) => {
-    const box = document.createElement("div");
-    box.className = "lift";
-    const name = document.createElement("div");
-    name.className = "name";
-    const a = document.createElement("span");
-    a.textContent = lift.name;
-    const b = document.createElement("span");
-    b.textContent = lift.estimated_max != null ? `${fmt(lift.estimated_max)} lb` : "–";
-    name.append(a, b);
+  const el = (tag, cls, content) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (content != null) node.textContent = content;
+    return node;
+  };
+  $("gym-notes").replaceChildren(...data.gym.notes.map((note) => {
+    const box = el("div", "gym-note");
+    box.append(el("div", "day", `Your note, ${shortDay(note.date)}`), el("p", "", note.text));
+    return box;
+  }));
+
+  const drawLift = (lift) => {
+    const box = el("div", "lift");
+    const name = el("div", "name");
+    name.appendChild(el("span", "", lift.name));
+    if (lift.status === "planned") name.appendChild(el("span", "tag", "Planned"));
+    else if (lift.estimated_max != null) name.appendChild(el("span", "", `${fmt(lift.estimated_max)} lb`));
     box.appendChild(name);
     if (lift.goal) {
-      const meter = document.createElement("div");
-      meter.className = "meter";
-      const fill = document.createElement("span");
+      const meter = el("div", "meter");
+      const fill = el("span");
       fill.style.width = `${Math.min(100, ((lift.estimated_max || 0) / lift.goal) * 100)}%`;
       meter.appendChild(fill);
       box.appendChild(meter);
     }
-    const parts = [];
-    if (lift.estimated_max != null) parts.push(`Best set ${lift.best_weight} lb × ${lift.best_reps} on ${shortDay(lift.best_date)}`);
-    else parts.push("No sets logged yet");
+    const parts = {
+      logged: () => [`Best set ${lift.best_text.replace(" x ", " × ")} on ${shortDay(lift.best_date)}`],
+      goal: () => ["No sets logged yet"],
+      planned: () => ["From your note, no sets logged yet"],
+      "in words": () => [`Done on ${shortDay(lift.last_date)}, not saved as sets yet`],
+    }[lift.status]();
     if (lift.goal) {
       const gap = lift.goal - (lift.estimated_max || 0);
       parts.push(lift.estimated_max == null ? `goal ${fmt(lift.goal)} lb` : gap > 0 ? `${fmt(gap)} lb to your ${fmt(lift.goal)} goal` : `your ${fmt(lift.goal)} goal is reached`);
     }
-    const detail = document.createElement("div");
-    detail.className = "detail";
-    detail.textContent = `${parts.join(" · ")}`;
-    box.appendChild(detail);
+    box.appendChild(el("div", "detail", parts.join(" · ")));
     return box;
+  };
+
+  const groups = [["push", "Push"], ["pull", "Pull"], ["legs", "Legs"], ["other", "Other"]]
+    .map(([day, title]) => [day, title, data.lifts.filter((lift) => lift.day === day)])
+    .filter(([, , lifts]) => lifts.length);
+  $("lifts").replaceChildren(...groups.map(([day, title, lifts]) => {
+    const group = el("div", "gym-day");
+    const heading = el("h3", "", title);
+    const last = data.gym.last[day];
+    if (last) {
+      const ago = Math.round((parseDay(data.today) - parseDay(last)) / 864e5);
+      heading.appendChild(el("span", "", `Last on ${shortDay(last)}, ${ago === 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`}`));
+    }
+    group.append(heading, ...lifts.map(drawLift));
+    return group;
   }));
-  if (!lifts.length) $("lifts").textContent = "No sets yet. Say: \"Bench, three sets of eight at 135.\"";
+  if (!groups.length) $("lifts").textContent = "No sets yet. Say: \"Bench, three sets of eight at 135.\"";
 }
 
 function drawSources() {

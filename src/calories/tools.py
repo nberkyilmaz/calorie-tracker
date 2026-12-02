@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
+from .lifts import classify, is_assisted
 from .service import Reply, Tracker
 
 DATE = {"type": "string", "description": "YYYY-MM-DD, 'today' or 'yesterday'. Leave out for today."}
@@ -199,7 +200,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Weight "
             "is the total on the bar or machine in lb unless kg is said; for plates per side, add the bar "
-            "yourself. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
+            "yourself. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
+            "added); for an assisted machine, say 'assisted' in the name and give the help as the weight. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
         ),
         "inputSchema": {
             "type": "object",
@@ -217,7 +219,7 @@ TOOLS: list[dict[str, Any]] = [
                             "unit": {"type": "string", "enum": ["lb", "kg"]},
                             "note": {"type": "string"},
                         },
-                        "required": ["exercise", "reps", "weight"],
+                        "required": ["exercise", "reps"],
                     },
                 },
                 "date": DATE,
@@ -229,8 +231,18 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "lift_progress",
         "title": "Gym progress",
-        "description": "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the owner's goal (such as a 225 lb bench).",
-        "inputSchema": {"type": "object", "properties": {"exercise": {"type": "string", "description": "One lift, or leave out for all."}}},
+        "description": (
+            "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the "
+            "owner's goal (such as a 225 lb bench). With day, what to do on push, pull or leg day: its exercises "
+            "from the biggest compound lift to the smallest, the last numbers for each, and the owner's training note."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "exercise": {"type": "string", "description": "One lift, or leave out for all."},
+                "day": {"type": "string", "enum": ["push", "pull", "legs"]},
+            },
+        },
         "annotations": {"readOnlyHint": True},
     },
     {
@@ -239,11 +251,16 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Note something that can move the scale or the appetite, so a jump on the weight chart has "
             "an explanation: started or stopped a supplement, a very salty meal, a late dinner, poor "
-            "sleep, a cold, travel."
+            "sleep, a cold, travel. With about 'training', a note on the gym instead (a weak point, the plan for "
+            "the next session), shown with the lifts; name the exercises after the word 'Plan'."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string"}, "date": DATE},
+            "properties": {
+                "text": {"type": "string"},
+                "about": {"type": "string", "enum": ["body", "training"]},
+                "date": DATE,
+            },
             "required": ["text"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
@@ -417,6 +434,9 @@ async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
         if not isinstance(item, dict) or not item.get("exercise"):
             raise ToolError("each lift needs an exercise")
         weight, reps = _number(item, "weight"), _number(item, "reps")
+        kind = classify(str(item["exercise"]))
+        if weight is None and kind and kind.bodyweight and not is_assisted(str(item["exercise"])):
+            weight = 0.0
         if weight is None or reps is None or reps < 1:
             raise ToolError(f"{item.get('exercise')}: reps and weight are needed")
         sets = _number(item, "sets")
@@ -479,8 +499,8 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
         a.get("details"), a.get("date"),
     ),
     "log_lifts": _log_lifts,
-    "lift_progress": lambda t, a: t.lift_progress(a.get("exercise")),
-    "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date")),
+    "lift_progress": lambda t, a: t.lift_progress(a.get("exercise"), a.get("day")),
+    "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date"), a.get("about")),
     "fix_entry": _fix_entry,
     "remove_entry": lambda t, a: t.remove_entry(_required(a, "entry_id")),
     "what_fits": lambda t, a: t.what_fits(_number(a, "kcal_left"), _number(a, "protein_short")),

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import analytics
+from . import analytics, lifts
 from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, week_start, zone_name
@@ -565,12 +565,15 @@ class Tracker:
         text += ". Not eaten back: the food target stays the same."
         return Reply(text, {"id": new_id, "date": when.isoformat()})
 
-    async def log_event(self, text: str, day: str | None = None) -> Reply:
+    async def log_event(self, text: str, day: str | None = None, about: str | None = None) -> Reply:
         when = await self.day(day)
+        if about == "training" and not lifts.TRAINING_NOTE.match(text):
+            text = f"Training note: {text.strip()}"
         new_id = await self.store.run(
             "INSERT INTO events (date, text, section, source) VALUES (?, ?, 'voice', 'voice')", (when.isoformat(), text.strip())
         )
-        return Reply(f"Noted for {when:%b} {when.day}: {text.strip()}. It will show on the weight chart.", {"id": new_id})
+        where = "with the gym lifts" if lifts.TRAINING_NOTE.match(text) else "on the weight chart"
+        return Reply(f"Noted for {when:%b} {when.day}: {text.strip().rstrip('.')}. It will show {where}.", {"id": new_id})
 
     # --- lifts ---------------------------------------------------------------------------
 
@@ -590,10 +593,13 @@ class Tracker:
             + ", ".join("?" for _ in set(names)) + ")",
             tuple(set(names)),
         )
-        best = {}
+        best: dict[str, tuple[float, float]] = {}
+        top: dict[str, tuple[float, int]] = {}
         for row in history:
-            value = analytics.estimated_max(row["weight_lb"], int(row["reps"]))
-            best[row["exercise"]] = max(best.get(row["exercise"], 0), value)
+            name, lb, reps = row["exercise"], row["weight_lb"], int(row["reps"])
+            value = lifts.strength(name, lb, reps)
+            if name not in best or value > best[name]:
+                best[name], top[name] = value, (lb, reps)
         goals = await self.lift_goals()
         statements, said, lines = [], [], []
         for item, name in zip(items, names):
@@ -604,15 +610,21 @@ class Tracker:
                 "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, note, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
                 (when.isoformat(), name, sets, reps, round(lb, 1), item.get("note")),
             ))
-            line = f"{name} {sets} x {reps} at {lb:g} lb"
+            if lifts.is_assisted(name):
+                line = f"{name} {sets} x {reps} with {lb:g} lb of help"
+            else:
+                line = f"{name} {sets} x {reps} at " + (f"{lb:g} lb" if lb > 0 else "bodyweight")
             lines.append(line)
-            estimate = analytics.estimated_max(lb, reps)
-            text = f"{line}, estimated max {estimate:.0f}"
-            if name in best and estimate > best[name]:
-                text += f", a new best (was {best[name]:.0f})"
-            best[name] = max(best.get(name, 0), estimate)
-            if name in goals:
-                gap = goals[name] - best[name]
+            estimate = lifts.set_max(name, lb, reps)
+            text = line + (f", estimated max {estimate:.0f}" if estimate else "")
+            value = lifts.strength(name, lb, reps)
+            if name in best and value > best[name]:
+                was = lifts.set_max(name, *top[name])
+                text += f", a new best (was {f'{was:.0f}' if was else lifts.describe_set(name, *top[name])})"
+            if name not in best or value > best[name]:
+                best[name], top[name] = value, (lb, reps)
+            if name in goals and (reached := lifts.set_max(name, *top[name])):
+                gap = goals[name] - reached
                 text += f"; {gap:.0f} lb from {goals[name]:g}" if gap > 0 else f"; past the {goals[name]:g} goal"
             said.append(text)
         gym = await one(
@@ -632,37 +644,65 @@ class Tracker:
         await self.store.batch(statements)
         return Reply("Logged " + "; ".join(said) + ".", {"date": when.isoformat(), "lifts": lines})
 
-    async def lift_progress(self, exercise: str | None = None) -> Reply:
-        rows = await self.store.all(
-            "SELECT date, exercise, sets, reps, weight_lb FROM lifts WHERE deleted_at IS NULL ORDER BY date, id"
-        )
-        wanted = analytics.lift_name(exercise) if exercise else None
-        goals = await self.lift_goals()
-        by_lift: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            if wanted and row["exercise"] != wanted:
+    async def gym(self) -> dict[str, Any]:
+        """Every lift by push, pull and legs, when each was last trained, and the notes about training."""
+        today = await self.today()
+        sets, workouts, events = await self.store.many([
+            ("SELECT date, exercise, sets, reps, weight_lb FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ()),
+            ("SELECT date, summary, details FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
+             ((today - timedelta(days=60)).isoformat(),)),
+            ("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
+             ((today - timedelta(days=60)).isoformat(),)),
+        ])
+        return lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events))
+
+    async def lift_progress(self, exercise: str | None = None, day: str | None = None) -> Reply:
+        gym = await self.gym()
+        found = gym["lifts"]
+        if exercise:
+            wanted = analytics.lift_name(exercise)
+            kind = lifts.classify(wanted)
+            found = [x for x in found if x["name"] == wanted] or [
+                x for x in found if kind and (other := lifts.classify(x["name"])) and other.name == kind.name
+            ]
+        elif day:
+            found = [x for x in found if x["day"] == day]
+        if not found or (exercise and not any(x["status"] == "logged" for x in found)):
+            known = ", ".join(sorted(x["name"] for x in gym["lifts"] if x["status"] == "logged")) or "none yet"
+            asked = f" for {analytics.lift_name(exercise)}" if exercise else f" for {day} day" if day else ""
+            return Reply(f"No sets logged{asked}. Lifts so far: {known}.", {"lifts": {}, "notes": gym["notes"]})
+
+        def short(when: str) -> str:
+            return f"{date.fromisoformat(when):%b} {date.fromisoformat(when).day}"
+
+        parts, heading = [], None
+        for lift in found:
+            if not exercise and lift["day"] != heading:
+                heading = lift["day"]
+                last = gym["last"].get(heading)
+                parts.append(f"{heading.capitalize()}, biggest first" + (f" (last on {short(last)})." if last else "."))
+            if lift["status"] == "planned":
+                parts.append(f"{lift['name']}: in the plan, no sets yet.")
                 continue
-            by_lift.setdefault(row["exercise"], []).append(row)
-        if not by_lift:
-            known = ", ".join(sorted({r["exercise"] for r in rows})) or "none yet"
-            return Reply(f"No sets logged{' for ' + wanted if wanted else ''}. Lifts so far: {known}.", {"lifts": {}})
-        parts, data = [], {}
-        for name, sets in by_lift.items():
-            top = max(sets, key=lambda r: analytics.estimated_max(r["weight_lb"], int(r["reps"])))
-            first, last = sets[0], sets[-1]
-            best = analytics.estimated_max(top["weight_lb"], int(top["reps"]))
-            text = f"{name}: best {top['weight_lb']:g} x {top['reps']} on {date.fromisoformat(top['date']):%b} {date.fromisoformat(top['date']).day}, estimated max {best:.0f}"
-            if first is not last:
-                change = analytics.estimated_max(last["weight_lb"], int(last["reps"])) - analytics.estimated_max(first["weight_lb"], int(first["reps"]))
-                text += f", {'up' if change >= 0 else 'down'} {abs(change):.0f} since the first session"
-            if name in goals:
-                gap = goals[name] - best
-                text += f"; {gap:.0f} lb to the {goals[name]:g} goal" if gap > 0 else f"; the {goals[name]:g} goal is reached"
+            if lift["status"] == "goal":
+                parts.append(f"{lift['name']}: no sets yet, goal {lift['goal']:g}.")
+                continue
+            if lift["status"] == "in words":
+                parts.append(f"{lift['name']}: done on {short(lift['last_date'])}, not saved as sets.")
+                continue
+            text = f"{lift['name']}: best {lift['best_text']} on {short(lift['best_date'])}"
+            if lift["estimated_max"]:
+                text += f", estimated max {lift['estimated_max']:.0f}"
+            if lift["change"] is not None:
+                moved = f"{'up' if lift['change'] > 0 else 'down'} {abs(lift['change']):.0f} since"
+                text += f", {moved if abs(lift['change']) >= 0.5 else 'the same as'} the first session"
+            if lift["goal"] and lift["estimated_max"]:
+                gap = lift["goal"] - lift["estimated_max"]
+                text += f"; {gap:.0f} lb to the {lift['goal']:g} goal" if gap > 0 else f"; the {lift['goal']:g} goal is reached"
             parts.append(text + ".")
-            data[name] = {"best_weight": top["weight_lb"], "best_reps": top["reps"], "best_date": top["date"],
-                          "last_date": last["date"], "estimated_max": round(best, 1),
-                          "sessions": len({r["date"] for r in sets}), "goal": goals.get(name)}
-        return Reply(" ".join(parts), {"lifts": data})
+        if not exercise and gym["notes"]:
+            parts.append(f"The owner's training note from {short(gym['notes'][0]['date'])}: {gym['notes'][0]['text']}")
+        return Reply(" ".join(parts), {"lifts": {x["name"]: x for x in found}, "last": gym["last"], "notes": gym["notes"]})
 
     # --- fixing mistakes -----------------------------------------------------------
 
@@ -735,6 +775,7 @@ class Tracker:
                                         (start.isoformat(), (start + timedelta(days=6)).isoformat()))
         events = await self.store.all("SELECT * FROM events WHERE date BETWEEN ? AND ? AND deleted_at IS NULL",
                                       (start.isoformat(), (start + timedelta(days=6)).isoformat()))
+        events = [e for e in events if not lifts.TRAINING_NOTE.match(e["text"])]
         week = analytics.week_review(when, today, totals, points, workouts, events, targets)
         return Reply(speak_week(week, targets), week_data(week))
 
@@ -864,7 +905,8 @@ class Tracker:
             "they said it. If they give grams or a count of something in their food list, leave kcal out and the "
             "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
             "After logging, tell them the running total and what is left (log_food returns it). Exercise is noted "
-            "with log_workout and never eaten back; gym sets with log_lifts. Morning weigh-ins go in with "
+            "with log_workout and never eaten back; gym sets with log_lifts. When they ask what to do on push, pull "
+            "or leg day, use lift_progress with that day. Morning weigh-ins go in with "
             "log_weight; judge progress by the weekly average. 'My usual breakfast' and the like are saved meals "
             "(log_meal). For corrections use fix_entry or remove_entry with 'last'. When eating out, pass the "
             f"place. The daily target is {targets.kcal:,} kcal."
@@ -883,6 +925,7 @@ class Tracker:
         entries = await self.entries_between(start, today)
         points = await self.morning_points()
         events = await self.store.all("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
+        events = [e for e in events if not lifts.TRAINING_NOTE.match(e["text"])]  # those go with the lifts
         workouts = await self.store.all("SELECT date, summary, kcal_estimate FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", (start.isoformat(),))
         foods = await self.food_rows()
         names = {f["id"]: f["name"] for f in foods}
@@ -895,10 +938,7 @@ class Tracker:
         week = analytics.week_review(today, today, totals, points, [w for w in workouts], events, targets)
         last_week = analytics.week_review(today - timedelta(days=7), today, totals, points, workouts, events, targets)
         progress = await self.progress()
-        lifts = (await self.lift_progress()).data["lifts"]
-        # A goal shows from the start, before its first set is logged.
-        for name, goal in (await self.lift_goals()).items():
-            lifts.setdefault(name, {"goal": goal, "estimated_max": None})
+        gym = await self.gym()
         return {
             "today": today.isoformat(),
             "targets": {k: v for k, v in targets.__dict__.items()},
@@ -914,7 +954,8 @@ class Tracker:
             "events": [{**event, "short": short_note(event["text"])} for event in events],
             "salty_days": [{"date": d, "foods": foods_eaten} for d, foods_eaten in sorted(salty.items())],
             "workouts": workouts,
-            "lifts": [{"name": name, **lift} for name, lift in lifts.items()],
+            "lifts": gym["lifts"],
+            "gym": {"last": gym["last"], "notes": gym["notes"]},
             "sources": [{"name": n, "kcal": k, "days": c} for n, k, c in analytics.calorie_sources(entries, names)[:10]],
             "week": {"text": speak_week(week, targets), **week_data(week)},
             "last_week": {"text": speak_week(last_week, targets), **week_data(last_week)},

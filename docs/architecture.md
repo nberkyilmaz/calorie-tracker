@@ -16,6 +16,7 @@
 | `calories/sqlite_store.py`, `d1.py` | The two stores |
 | `calories/parse.py`, `importer.py`, `checks.py` | Reading and checking an exported Markdown log |
 | `calories/export.py` | The whole log back out as Markdown, in the shape the importer reads |
+| `calories/lifts.py` | Which gym day an exercise belongs to and how big a lift it is; the lifts by push, pull and legs |
 | `calories/local.py` | The local HTTP server (with the dashboard) and the stdio transport |
 | `web/` | The dashboard: `index.html`, `app.js`, `style.css`, served as Workers static assets |
 

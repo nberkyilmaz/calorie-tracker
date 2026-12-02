@@ -165,6 +165,7 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual((lifts["barbell row"]["best_weight"], lifts["barbell row"]["best_date"]), (175, "2026-03-03"))
         self.assertEqual((lifts["bench press"]["goal"], lifts["bench press"]["estimated_max"]), (225.0, None))
         self.assertIn(("Walk, 1 h", 200), [(w["summary"], w["kcal_estimate"]) for w in data["workouts"]])
+        self.assertEqual([lift["day"] for lift in data["lifts"]][:2], ["push", "pull"])
         self.assertIn({"date": "2026-03-03", "foods": ["Smoked salmon"]}, data["salty_days"])
         self.assertIn("Creatine 5 g a day", [event["short"] for event in data["events"]])
 
@@ -347,7 +348,7 @@ class LiftTest(unittest.TestCase):
         second = run(tracker.log_lifts([{"exercise": "bench press", "sets": 3, "reps": 6, "weight": 155}]))
         self.assertIn("a new best (was 171)", second.text)
         progress = run(tracker.lift_progress("bench"))
-        self.assertIn("bench press: best 155 x 6 on Mar 3, estimated max 186, up 15 since the first session; 39 lb to the 225 goal.", progress.text)
+        self.assertIn("bench press: best 155 lb x 6 on Mar 3, estimated max 186, up 15 since the first session; 39 lb to the 225 goal.", progress.text)
 
     def test_lifts_fill_in_the_day_s_gym_workout(self):
         store, tracker = fresh()

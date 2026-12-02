@@ -231,11 +231,24 @@ details.more { margin-top: 12px; font-size: 13px; }
 details.more summary, details.checks summary { color: var(--ink-2); cursor: pointer; }
 details.more p { margin: 8px 0 0; color: var(--ink-2); }
 
-.lifts { display: grid; gap: 14px; }
+@media (min-width: 760px) {
+  .card.wide { grid-column: 1 / -1; }
+  .card.gym { order: 1; }
+  #lifts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }
+}
+.gym-day { margin-top: 18px; }
+.gym-day h3 { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin: 0; padding-bottom: 6px; border-bottom: 1px solid var(--axis); font-size: 17px; font-weight: 650; }
+.gym-day h3 span { font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.lift { padding: 9px 0; border-top: 1px solid var(--grid); }
+.gym-day h3 + .lift { border-top: 0; }
+.lift .name .tag { font-size: 12px; font-weight: 400; color: var(--ink-2); border: 1px solid var(--axis); border-radius: 999px; padding: 1px 8px; }
+.gym-note { border-left: 3px solid var(--series-1); padding: 2px 0 2px 12px; margin: 0 0 10px; }
+.gym-note .day { font-size: 13px; color: var(--ink-2); }
+.gym-note p { margin: 2px 0 0; }
 .lift .name { display: flex; justify-content: space-between; gap: 12px; }
 .lift .name span:first-child::first-letter { text-transform: uppercase; }
 .lift .name span:first-child { display: inline-block; min-width: 0; }
-.lift .name span:last-child { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lift .name span + span { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lift .detail { font-size: 13px; color: var(--ink-2); }
 .lift .meter { margin: 8px 0 4px; }
 .notice { background: var(--warn-bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; }

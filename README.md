@@ -62,6 +62,7 @@ flowchart LR
 | "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
 | "The message for my friend" | the end-of-day totals in your exact format |
 | "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
+| "What do I do on pull day?" | `lift_progress`: the day's exercises, biggest first, with your best sets and your own plan |
 | "The usual at Kabob House" | the dish saved with that place, counted the same way every time |
 
 The full list, and what is left to the model versus the server, is in [docs/voice.md](docs/voice.md).
@@ -71,7 +72,7 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 123 tests
+python -m unittest discover -s tests -t .            # 131 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py serve                                  # the connector and the dashboard on localhost
 python cli.py stdio                                  # the connector for a local MCP client
