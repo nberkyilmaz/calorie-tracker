@@ -16,6 +16,13 @@ binding = "DB"
 database_name = "calorie-tracker"
 database_id = "29aa7a3c-81ef-422a-abc8-ff53e10b02b6"
 
+# A second person, with a log and a token of their own (the secret MCP_TOKEN_2). Leave this out for
+# one person. See "Another person" in docs/deploy.md.
+[[d1_databases]]
+binding = "DB_2"
+database_name = "calorie-tracker-2"
+database_id = "91ed046a-fad7-409a-85fb-340eaad1eb9a"
+
 # Hourly: the Worker checks whether it is the owner's nudge hour where they are, and sends the
 # evening note only then, and only if the secret NTFY_TOPIC is set.
 [triggers]

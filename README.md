@@ -20,7 +20,7 @@ left for the day.
 
 ```mermaid
 flowchart LR
-  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(19 tools)" --> worker
+  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(20 tools)" --> worker
   dash["Dashboard (phone or laptop)"] -- "/api, Bearer token" --> worker
   subgraph cf["Cloudflare, free plan"]
     worker["Python Worker<br/>src/worker.py"] --> d1[("D1 (SQLite)")]
@@ -43,6 +43,11 @@ flowchart LR
   first gym day, a salty meal), four weeks of calories with the likely range on each bar, the
   weekly review, where the calories went, and the food list. A Gym tab has the training week (what
   each day was, what is next) and every lift by push, pull and legs.
+- **Anything said can be corrected by voice** (`corrections.py`): a food, a weigh-in, a night, a gym
+  set, a workout or a note, by "last" or by its number in the day's detail.
+- **More than one person.** Each has a token and a database of their own, so the token alone says
+  whose log it is. A log can be in lb or kg, in English or Turkish, and leave out the gym, sleep or
+  the end-of-day message; the model is then offered only the tools that person uses.
 - **The importer** (`parse.py`, `importer.py`, `checks.py`) reads the Markdown log a chat
   exports, checks it (every day adds up, the summary agrees with the detail, weekdays match
   dates, no entry under its own label) and turns it into rows. **The exporter** (`export.py`)
@@ -60,6 +65,8 @@ flowchart LR
 | "Actually that was four dates, not three" | `fix_entry` on the last item, from the label again |
 | "What can I still eat? I'm short on protein" | portions of your own foods that fit, most protein per calorie first |
 | "168.6 this morning" | `log_weight`, with the 7-day average against last week |
+| "I weighed again after the bathroom, 168.2" | replaces the first, so one morning weigh-in counts |
+| "Slept from 1 to 8:30, felt like a 4" | `log_sleep`, on the day you woke up, with the week's average |
 | "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
 | "The message for my friend" | the end-of-day totals in your exact format |
 | "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
@@ -74,7 +81,7 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 139 tests
+python -m unittest discover -s tests -t .            # 188 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost

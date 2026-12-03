@@ -197,6 +197,13 @@ def describe_set(name: str, weight: float, reps: int) -> str:
     return f"{weight:g} lb x {reps}" if weight > 0 else f"{reps} reps at bodyweight"
 
 
+def set_line(name: str, sets: int, reps: int, weight: float) -> str:
+    """One logged set, as it stands in the workout's details: 'bench press 3 x 8 at 135 lb'."""
+    if is_assisted(name):
+        return f"{name} {sets} x {reps} with {weight:g} lb of help"
+    return f"{name} {sets} x {reps} at " + (f"{weight:g} lb" if weight > 0 else "bodyweight")
+
+
 def order(lift: dict[str, Any]) -> tuple:
     """Day by day, the biggest compound lift first; unknown exercises after the known ones."""
     exercise = classify(lift["name"])

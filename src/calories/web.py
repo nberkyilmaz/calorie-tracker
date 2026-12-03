@@ -41,6 +41,19 @@ def bearer(value: str | None) -> str | None:
     return None
 
 
+def given_token(url: str, header: Header) -> str | None:
+    path = urlsplit(url).path.rstrip("/")
+    return path[len("/mcp/"):] if path.startswith("/mcp/") else bearer(header("authorization"))
+
+
+def whose(url: str, header: Header, people: list[tuple[str | None, Store]]) -> tuple[str | None, Store]:
+    """Each person has their own token and their own database, so the token alone says whose log
+    this is. Without a match it is the first person's, whose token `route` then refuses."""
+    given = given_token(url, header)
+    matches = [person for person in people if authorized(given, person[0])]
+    return (matches or people)[0]
+
+
 def _json(status: int, payload: Any) -> Response:
     return status, dict(JSON_HEADERS), json.dumps(payload)
 
@@ -54,8 +67,7 @@ async def route(method: str, url: str, header: Header, body: str, store: Store, 
         return _json(200, {"ok": True})
 
     if path == "/mcp" or path.startswith("/mcp/"):
-        given = path[len("/mcp/"):] if path.startswith("/mcp/") else bearer(header("authorization"))
-        if not authorized(given, token):
+        if not authorized(given_token(url, header), token):
             return _json(404 if path.startswith("/mcp/") else 401, {"error": "not found" if path.startswith("/mcp/") else "a token is needed"})
         if method == "POST":
             status, out = await handle_post(body, Tracker(store, now))

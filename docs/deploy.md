@@ -57,6 +57,31 @@ Open `https://calorie-tracker.<your-subdomain>.workers.dev/#token=<token>` once 
 device. The page keeps the token and drops it from the address bar. On a phone, "Add to
 Home Screen" makes it an app.
 
+## Another person
+
+Someone else gets a database and a token of their own; the Worker and the dashboard are shared.
+
+```sh
+npx wrangler@4 d1 create calorie-tracker-2
+python cli.py schema-sql --out data/schema-2.sql --unit kg --language tr --extras none
+```
+
+Add the database to `wrangler.toml` with the binding `DB_2` (then `DB_3`, `DB_4`), and:
+
+```sh
+npx wrangler@4 d1 execute calorie-tracker-2 --remote --file data/schema-2.sql
+npx wrangler@4 deploy
+python -c "import secrets; print(secrets.token_urlsafe(32), end='')" > data/.token-2
+npx wrangler@4 secret put MCP_TOKEN_2 < data/.token-2
+python scripts/smoke.py https://calorie-tracker.<your-subdomain>.workers.dev --token <their token>
+```
+
+`--unit`, `--language` (`tr`, or leave it out for English) and `--extras` (`gym,sleep,friend`, some of
+them, or `none`; leave it out for all) are what differs between people. They add the connector in
+their own Claude account, where the free plan allows one custom connector, with their own link.
+`cli.py backup` also copies the log of everyone with a `data/.token-<n>`. Whoever owns the Cloudflare
+account can read every database in it, so tell them.
+
 ## The evening nudge (optional)
 
 Every hour the Worker checks whether it is 9 pm where you are (the time zone setting, so it
@@ -75,7 +100,8 @@ Subscribe to the same topic in the ntfy app. To see what tonight's push would sa
 ## Changing things later
 
 - Code: `npx wrangler@4 deploy`.
-- A new table in `schema.sql`: `python cli.py schema-sql`, then `d1 execute` as above.
+- A new table in `schema.sql`: `python cli.py schema-sql`, then `d1 execute` as above, on each
+  person's database and before the deploy.
   Changing a column needs an `ALTER TABLE` by hand.
 - A leaked link: make a new token and `secret put` it again; update the connector's URL.
 

@@ -7,8 +7,10 @@
 | `src/worker.py` | The Cloudflare Worker's entry: hands each request to `web.route` with a D1 store |
 | `calories/web.py` | Routes: `/mcp/<token>` (or `/mcp` with a Bearer token), `/api/overview`, `/api/tool`, `/api/export`, `/api/nudge`, `/health` |
 | `calories/mcp.py` | JSON-RPC 2.0 and the MCP methods: `initialize`, `tools/list`, `tools/call`, `ping`, notifications |
-| `calories/tools.py` | The 19 tool definitions, written for a model hearing speech, and their argument checks |
+| `calories/tools.py` | The 20 tool definitions, written for a model hearing speech, which of them a person is offered, and their argument checks |
 | `calories/service.py` | `Tracker`: every operation, each returning a `Reply` (speakable text plus data) |
+| `calories/corrections.py` | Changing or removing anything logged, by "last" or by number; keeps a gym set and the workout it is written in together |
+| `calories/sleep.py` | Nights: clock times, hours, what was said later about the same night |
 | `calories/analytics.py` | Pure functions: day totals, weight trend, weekly review, maintenance, sources, what fits |
 | `calories/foods.py` | Reading labels and rules of thumb; matching what was said to a food |
 | `calories/clock.py` | The owner's local date and time, with North American daylight time worked out by rule |
@@ -19,7 +21,7 @@
 | `calories/lifts.py` | Which gym day an exercise belongs to and how big a lift it is; the lifts by push, pull and legs |
 | `calories/backup.py` | A checked copy of the live database, a page at a time |
 | `calories/local.py` | The local HTTP server (with the dashboard) and the stdio transport |
-| `web/` | The dashboard: `index.html`, `app.js`, `style.css`, served as Workers static assets |
+| `web/` | The dashboard: `index.html`, `app.js`, `style.css`, and `tr.js` with every sentence in Turkish, served as Workers static assets |
 
 ## A voice request, end to end
 
@@ -37,6 +39,20 @@
    that to the owner.
 
 About 300 to 800 ms from a laptop in Toronto, most of it D1 round trips.
+
+## More than one person
+
+Each person is a D1 database and a token: the binding `DB` with the secret `MCP_TOKEN`, then `DB_2`
+with `MCP_TOKEN_2`, up to four. `web.whose` compares the request's token with each of them (in
+constant time) and hands `web.route` that person's store, so nothing above the store knows there is
+anyone else, and no query can reach another person's rows.
+
+What differs between people is in their own `settings` table: `unit` (lb or kg; weights are stored in
+lb either way), `language` and `extras`, the parts they keep besides food and weight (gym, sleep, the
+end-of-day message). `tools.offered` leaves out the tools and the fields of parts they don't keep.
+The connector's instructions tell the model which language to answer in; the tools themselves reply
+in English and the model translates. The dashboard translates itself from `web/tr.js`, and a test
+fails if it can show a sentence that has no line there.
 
 ## The data model
 

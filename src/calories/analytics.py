@@ -20,6 +20,9 @@ LB_PER_KG = 2.20462
 FAR_UNDER = 400  # a day this far under target is flagged, not praised
 DEFAULT_FRIEND_FORMAT = "Today's totals: calories = X, protein = X g, fat = X g, carbs = X g, fiber = X g."
 
+# Parts of the log a person can do without. Food and weight are always there.
+EXTRAS = ("gym", "sleep", "friend")
+
 Row = dict[str, Any]
 
 
@@ -38,6 +41,16 @@ class Targets:
     zone: str = DEFAULT_ZONE
     friend_format: str = DEFAULT_FRIEND_FORMAT
     limits: list[dict] = field(default_factory=list)
+    chosen: bool = False  # the target was set on purpose, and isn't the default
+    unit: str = "lb"  # what body weights are said and shown in; they are stored in lb
+    language: str | None = None  # what the owner speaks, when it isn't English: "tr"
+    extras: list[str] = field(default_factory=lambda: list(EXTRAS))
+
+    def weight(self, lb: float) -> str:
+        return f"{lb / LB_PER_KG:.1f} kg" if self.unit == "kg" else f"{lb:.1f} lb"
+
+    def weight_number(self, lb: float) -> str:
+        return self.weight(lb).split()[0]
 
 
 def _range(text: str | None) -> tuple[float | None, float | None]:
@@ -57,6 +70,7 @@ def targets_from(settings: dict[str, str]) -> Targets:
     targets = Targets()
     if settings.get("target_kcal"):
         targets.kcal = int(float(settings["target_kcal"]))
+        targets.chosen = True
     targets.protein_low, targets.protein_high = _range(settings.get("protein_target_g"))
     targets.maintenance_low, targets.maintenance_high = _range(settings.get("maintenance_kcal"))
     if settings.get("goal_kg"):
@@ -65,6 +79,11 @@ def targets_from(settings: dict[str, str]) -> Targets:
         targets.gym_days = int(float(settings["gym_days"]))
     targets.zone = settings.get("timezone") or DEFAULT_ZONE
     targets.friend_format = settings.get("friend_message_format") or DEFAULT_FRIEND_FORMAT
+    targets.unit = "kg" if settings.get("unit") == "kg" else "lb"
+    targets.language = settings.get("language") or None
+    if settings.get("extras"):  # "gym,sleep", or "none"
+        wanted = {part.strip() for part in settings["extras"].split(",")}
+        targets.extras = [extra for extra in EXTRAS if extra in wanted]
     try:
         targets.limits = json.loads(settings.get("weekly_limits") or "[]")
     except ValueError:

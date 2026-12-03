@@ -174,3 +174,18 @@ CREATE TABLE IF NOT EXISTS lifts (
   deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS lifts_by_exercise ON lifts (exercise, date);
+
+-- Nights. One belongs to the day the owner woke up, however late they went to bed.
+CREATE TABLE IF NOT EXISTS sleep (
+  id INTEGER PRIMARY KEY,
+  date TEXT NOT NULL,
+  asleep TEXT,
+  awake TEXT,
+  hours REAL NOT NULL, -- can be less than the time between the two
+  feel INTEGER CHECK (feel BETWEEN 1 AND 5),
+  note TEXT,
+  source TEXT NOT NULL DEFAULT 'voice',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS sleep_by_date ON sleep (date);

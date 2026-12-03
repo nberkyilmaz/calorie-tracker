@@ -13,6 +13,7 @@ from typing import Any
 from . import analytics
 from .parse import EXERCISE
 from .service import Tracker, food_from_row
+from .sleep import night_text
 
 NO_FOOD = analytics.DayTotal(date.min)
 
@@ -87,7 +88,7 @@ def _estimate_line(food: dict[str, Any]) -> str:
 async def export_markdown(tracker: Tracker) -> str:
     store = tracker.store
     today = await tracker.today()
-    (meta, rules, profile, notes, days, entries, weigh_ins, workouts, events, meals) = await store.many([
+    (meta, rules, profile, notes, days, entries, weigh_ins, workouts, events, meals, nights) = await store.many([
         ("SELECT key, value FROM meta", ()),
         ("SELECT text FROM rules ORDER BY id", ()),
         ("SELECT key, value FROM profile ORDER BY id", ()),
@@ -98,6 +99,7 @@ async def export_markdown(tracker: Tracker) -> str:
         ("SELECT * FROM workouts WHERE deleted_at IS NULL ORDER BY date, id", ()),
         ("SELECT * FROM events WHERE deleted_at IS NULL ORDER BY date, id", ()),
         ("SELECT name, items FROM meals ORDER BY name", ()),
+        ("SELECT * FROM sleep WHERE deleted_at IS NULL ORDER BY date", ()),
     ])
     foods = await tracker.food_rows()
     info = {row["key"]: row["value"] for row in meta}
@@ -216,6 +218,13 @@ async def export_markdown(tracker: Tracker) -> str:
     ]
     if details:
         out += ["## Workout details", "", *details, ""]
+
+    if nights:
+        out += ["## Sleep (by the day they woke up)", ""]
+        for night in nights:
+            line = f"- {_short(date.fromisoformat(night['date']))}: {night_text(night)}"
+            out.append(line + (f". {night['note']}" if night.get("note") else ""))
+        out.append("")
 
     labels = [f for f in foods if f["basis"] == "label"]
     if labels:

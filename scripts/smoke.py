@@ -75,8 +75,8 @@ def main() -> int:
     show("notifications/initialized", *rpc("notifications/initialized", notify=True), expect=202)
     status, body, took = rpc("tools/list")
     body = show("tools/list", status, body, took)
-    if body:
-        print("    tools:", ", ".join(t["name"] for t in body["result"]["tools"]))
+    offered = [t["name"] for t in body["result"]["tools"]] if body and "result" in body else []
+    print(f"    {len(offered)} tools:", ", ".join(offered))
 
     calls = [
         ("day_summary", {"date": "2026-11-25", "detail": False}),
@@ -89,10 +89,10 @@ def main() -> int:
     ]
     if args.write:
         calls += [
-            ("log_food", {"items": [{"food": "Smoke test walnuts, 10 g"}], "date": "2026-11-25"}),
+            ("log_food", {"items": [{"food": "Smoke test, 10 g", "kcal": 65}], "date": "2026-11-25"}),
             ("remove_entry", {"entry_id": "last"}),
         ]
-    for name, arguments in calls:
+    for name, arguments in (call for call in calls if call[0] in offered):  # not everyone keeps every part
         status, body, took = rpc("tools/call", {"name": name, "arguments": arguments})
         body = show(f"tools/call {name}", status, body, took)
         if body and "result" in body:

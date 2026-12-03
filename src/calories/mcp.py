@@ -59,7 +59,7 @@ async def handle_message(message: Any, tracker: Tracker) -> dict[str, Any] | Non
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": tools.TOOLS}
+            result = {"tools": tools.offered(await tracker.targets())}
         elif method == "tools/call":
             result = await _call_tool(params, tracker)
             if result is None:

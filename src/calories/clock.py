@@ -23,6 +23,7 @@ ZONES: dict[str, tuple[float, bool]] = {
     "America/Phoenix": (-7, False),
     "America/Vancouver": (-8, True),
     "America/Los_Angeles": (-8, True),
+    "Europe/Istanbul": (3, False),
     "UTC": (0, False),
 }
 ALIASES = {
@@ -42,6 +43,11 @@ ALIASES = {
     "atlantic": "America/Halifax",
     "halifax": "America/Halifax",
     "newfoundland": "America/St_Johns",
+    "istanbul": "Europe/Istanbul",
+    "ankara": "Europe/Istanbul",
+    "izmir": "Europe/Istanbul",
+    "turkey": "Europe/Istanbul",
+    "türkiye": "Europe/Istanbul",
     "utc": "UTC",
 }
 DEFAULT_ZONE = "America/Toronto"
@@ -53,7 +59,8 @@ def zone_name(text: str | None) -> str:
         return DEFAULT_ZONE
     if text in ZONES:
         return text
-    return ALIASES.get(text.strip().lower(), DEFAULT_ZONE)
+    # "İstanbul" in lower case keeps the dot as a separate character.
+    return ALIASES.get(text.strip().lower().replace("i\u0307", "i"), DEFAULT_ZONE)
 
 
 def _nth_sunday(year: int, month: int, n: int) -> date:

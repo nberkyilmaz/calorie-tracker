@@ -10,9 +10,14 @@ Done:
 - The evening nudge, built and off by default.
 - Markdown export that the importer reads back to the same totals.
 - Restaurant memory, amounts said as words, gym sets toward the lift goals.
+- Corrections by voice for anything logged; sleep logged by voice; a second person with their own
+  database, in kg and Turkish.
 
 Next:
 
+- **Sleep on the dashboard** once there are about two weeks of nights: last night under Today, the
+  average in the weeks table, hours and bedtime as a chart in the Weight tab. Whether short nights go
+  with days over the target needs a month or more.
 - **Real maintenance on the dashboard** once there are 14 logged days: the estimate from the
   logged numbers and from the likely ones, side by side, and what the round-up rule costs.
 - **Turn the evening nudge on** (built, off until a ntfy topic is set; the push itself has not

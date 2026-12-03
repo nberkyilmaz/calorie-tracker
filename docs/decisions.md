@@ -48,3 +48,19 @@ reads as water, not failure. Progress is judged by the weekly average.
 
 **D12. Answers are written to be heard.** One or two sentences, numbers rounded, the
 running total last. Long notes are cut to their first clause.
+
+**D13. One morning weigh-in a day, and the last word counts.** The first one used to count, and a
+second was simply added beside it, so a correction changed nothing. Now a weigh-in said to be the
+morning's replaces the earlier one. One that isn't said to be is kept beside it, so an evening
+weigh-in can't quietly take the morning's place.
+
+**D14. One pair of tools corrects everything.** `fix_entry` and `remove_entry` take a food, a
+weigh-in, a night, a gym set, a workout or a note. A pair of tools for each would mean ten more to
+choose from, and each new tool asks for permission once on the phone.
+
+**D15. A database for each person, not a column.** Two people share the code and the Worker, never a
+table. A missing `WHERE` can't show one person's log to the other, a backup is one person's file, and
+taking someone out is deleting a database.
+
+**D16. A night belongs to the day you wake up.** Someone who falls asleep at 11 pm one night and at
+5 am the next still has one night per day, next to the food and the weigh-in it affects.

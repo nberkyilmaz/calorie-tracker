@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
+from . import corrections
+from .analytics import Targets
 from .lifts import classify, is_assisted
 from .service import Reply, Tracker
 
@@ -47,6 +49,14 @@ FOOD_ITEM = {
         "note": {"type": "string"},
     },
     "required": ["food"],
+}
+
+ENTRY_ID = {
+    "type": "string",
+    "description": (
+        "'last' for the latest food, 'last weigh-in', 'last night', 'last set', 'last workout' or 'last note' for the others, "
+        "or the number from day_summary with detail: '140' for a food, 'w16' for a weigh-in."
+    ),
 }
 
 TOOLS: list[dict[str, Any]] = [
@@ -100,8 +110,8 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Day so far",
         "description": (
             "The day's totals: calories against the target, what is left, protein, fat, carbs, fibre, "
-            "the likely range, weigh-ins and exercise. With detail, lists every item with its number "
-            "[#id], which fix_entry and remove_entry need."
+            "the likely range, weigh-ins, sleep and exercise. With detail, lists everything logged that day with its "
+            "number ([#140] a food, [#w16] a weigh-in), which fix_entry and remove_entry take."
         ),
         "inputSchema": {
             "type": "object",
@@ -158,14 +168,15 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Log a weigh-in",
         "description": (
             "Log a weigh-in. Morning weigh-ins (after the bathroom, before eating or drinking) are the "
-            "ones the trend uses; anything else is 'daytime' or 'other'. Returns the 7-day average and "
-            "how it compares with the week before."
+            "ones the trend uses; anything else is 'daytime' or 'other'. One morning weigh-in counts per day: if the "
+            "owner weighs again and that one should count ('after the bathroom it was 168.2'), log it with kind "
+            "'morning' and it replaces the first. Returns the 7-day average and how it compares with the week before."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "weight": NUMBER,
-                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "unit": {"type": "string", "enum": ["lb", "kg"], "description": "Leave out for the owner's usual unit."},
                 "kind": {"type": "string", "enum": ["morning", "daytime", "other"]},
                 "date": DATE,
                 "time": {"type": "string"},
@@ -174,6 +185,29 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["weight"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "log_sleep",
+        "title": "Log sleep",
+        "description": (
+            "Log a night's sleep: when they fell asleep, when they woke up, and how rested they felt from 1 (awful) to 5 "
+            "(great) ('slept from 1 to 8:30, felt like a 4'). Give hours instead when that is all they say, or along with "
+            "the times when they were awake for part of it. A night belongs to the day they woke up, however late they "
+            "went to bed. One night per day: calling this again for the same day changes it, and only what is given "
+            "changes. Returns the average of the last week."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "asleep": {"type": "string", "description": "HH:MM, 24-hour: '01:00', '23:30'."},
+                "awake": {"type": "string", "description": "HH:MM, 24-hour."},
+                "hours": NUMBER,
+                "feel": {"type": "integer", "description": "1 to 5. Leave out if they don't say."},
+                "date": {**DATE, "description": "The day they woke up. Leave out for last night."},
+                "note": {"type": "string"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "log_workout",
@@ -252,8 +286,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Note something",
         "description": (
             "Note something that can move the scale or the appetite, so a jump on the weight chart has "
-            "an explanation: started or stopped a supplement, a very salty meal, a late dinner, poor "
-            "sleep, a cold, travel. With about 'training', a note on the gym instead (a weak point, the plan for "
+            "an explanation: started or stopped a supplement, a very salty meal, a late dinner, a cold, travel. With about 'training', a note on the gym instead (a weak point, the plan for "
             "the next session), shown with the lifts; name the exercises after the word 'Plan'."
         ),
         "inputSchema": {
@@ -269,18 +302,18 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "fix_entry",
-        "title": "Correct an item",
+        "title": "Correct anything logged",
         "description": (
-            "Correct a logged item: a different amount, food or number. entry_id is the [#id] from "
-            "day_summary with detail, or 'last' for the most recent item. Give only what changes; with "
-            "new grams or a count and no kcal, the label is used again."
+            "Correct anything logged: a food, a weigh-in, a night, a gym set, a workout or a note. Give only what "
+            "changes, whatever it is; date moves it to another day. For a food with new grams or a count and no kcal, "
+            "the label is used again. Use this instead of logging it a second time."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "entry_id": {"type": "string", "description": "The item's number (from [#id]) or 'last'."},
+                "entry_id": ENTRY_ID,
                 "food": {"type": "string"},
-                "kcal": NUMBER,
+                "kcal": {**NUMBER, "description": "For a food, or a workout's estimate."},
                 "grams": NUMBER,
                 "count": NUMBER,
                 "likely_kcal": NUMBER,
@@ -288,7 +321,18 @@ TOOLS: list[dict[str, Any]] = [
                 "fat_g": NUMBER,
                 "carbs_g": NUMBER,
                 "fibre_g": NUMBER,
-                "date": DATE,
+                "weight": {**NUMBER, "description": "For a weigh-in or a gym set. Grams of food go in grams."},
+                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "kind": {"type": "string", "enum": ["morning", "daytime", "other"], "description": "For a weigh-in."},
+                "exercise": {"type": "string", "description": "For a gym set."},
+                "sets": {"type": "integer"},
+                "reps": {"type": "integer"},
+                "asleep": {"type": "string", "description": "For a night: HH:MM, 24-hour."},
+                "awake": {"type": "string", "description": "For a night: HH:MM, 24-hour."},
+                "hours": {**NUMBER, "description": "For a night."},
+                "feel": {"type": "integer", "description": "For a night: 1 to 5."},
+                "text": {"type": "string", "description": "A note's new text, or a workout's new summary."},
+                "date": {**DATE, "description": "Only to move it to another day: YYYY-MM-DD, 'today' or 'yesterday'."},
             },
             "required": ["entry_id"],
         },
@@ -296,11 +340,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "remove_entry",
-        "title": "Remove an item",
-        "description": "Remove a logged item: the [#id] from day_summary with detail, or 'last'.",
+        "title": "Remove anything logged",
+        "description": "Take out anything logged: a food, a weigh-in, a night, a gym set, a workout or a note.",
         "inputSchema": {
             "type": "object",
-            "properties": {"entry_id": {"type": "string", "description": "The item's number (from [#id]) or 'last'."}},
+            "properties": {"entry_id": ENTRY_ID},
             "required": ["entry_id"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True},
@@ -356,7 +400,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "set_targets",
         "title": "Change targets",
-        "description": "Change the daily calorie target, the protein range, the goal weight, the gym days a week or the time zone (a city works: 'Calgary').",
+        "description": (
+            "Change the daily calorie target, the protein range, the goal weight, the gym days a week, the unit for body "
+            "weights or the time zone (a city works: 'Calgary')."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -365,6 +412,7 @@ TOOLS: list[dict[str, Any]] = [
                 "protein_high": NUMBER,
                 "goal_kg": NUMBER,
                 "gym_days": {"type": "integer", "description": "How many gym days a week to aim for."},
+                "unit": {"type": "string", "enum": ["lb", "kg"]},
                 "timezone": {"type": "string"},
             },
         },
@@ -378,6 +426,31 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True},
     },
 ]
+
+
+# Tools and fields that belong to a part of the log not everyone keeps.
+EXTRA_TOOLS = {"log_lifts": "gym", "lift_progress": "gym", "log_workout": "gym", "log_sleep": "sleep", "friend_message": "friend"}
+EXTRA_FIELDS = {
+    "fix_entry": {"gym": ("exercise", "sets", "reps"), "sleep": ("asleep", "awake", "hours", "feel")},
+    "set_targets": {"gym": ("gym_days",)},
+}
+
+
+def offered(targets: Targets) -> list[dict[str, Any]]:
+    """The tools for this person: fewer to choose from is easier on the model and quicker by voice."""
+    out = []
+    for tool in TOOLS:
+        if EXTRA_TOOLS.get(tool["name"], "") not in ("", *targets.extras):
+            continue
+        hidden = {
+            name for extra, names in EXTRA_FIELDS.get(tool["name"], {}).items() if extra not in targets.extras for name in names
+        }
+        if hidden:
+            schema = tool["inputSchema"]
+            fields = {name: field for name, field in schema["properties"].items() if name not in hidden}
+            tool = {**tool, "inputSchema": {**schema, "properties": fields}}
+        out.append(tool)
+    return out
 
 
 class ToolError(Exception):
@@ -469,20 +542,16 @@ async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
     )
 
 
+FIX_NUMBERS = (
+    "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g", "weight", "sets", "reps", "hours", "feel",
+)
+FIX_WORDS = ("food", "unit", "kind", "exercise", "asleep", "awake", "text", "date")
+
+
 async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
-    return await t.fix_entry(
-        _required(a, "entry_id"),
-        food=a.get("food"),
-        kcal=_number(a, "kcal"),
-        grams=_number(a, "grams"),
-        count=_number(a, "count"),
-        likely_kcal=_number(a, "likely_kcal"),
-        protein_g=_number(a, "protein_g"),
-        fat_g=_number(a, "fat_g"),
-        carbs_g=_number(a, "carbs_g"),
-        fibre_g=_number(a, "fibre_g"),
-        day=a.get("date"),
-    )
+    changes = {key: _number(a, key) for key in FIX_NUMBERS}
+    changes.update({key: a.get(key) or None for key in FIX_WORDS})
+    return await corrections.fix(t, _required(a, "entry_id"), changes)
 
 
 HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
@@ -494,7 +563,10 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "save_food": _save_food,
     "log_weight": lambda t, a: t.log_weight(
         _number(a, "weight") if a.get("weight") is not None else _required(a, "weight"),
-        a.get("unit") or "lb", a.get("kind") or "morning", a.get("date"), a.get("time"), a.get("note"),
+        a.get("unit"), a.get("kind"), a.get("date"), a.get("time"), a.get("note"),
+    ),
+    "log_sleep": lambda t, a: t.log_sleep(
+        a.get("asleep") or None, a.get("awake") or None, _number(a, "hours"), _number(a, "feel"), a.get("date"), a.get("note"),
     ),
     "log_workout": lambda t, a: t.log_workout(
         str(_required(a, "summary")),
@@ -505,7 +577,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "lift_progress": lambda t, a: t.lift_progress(a.get("exercise"), a.get("day")),
     "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date"), a.get("about")),
     "fix_entry": _fix_entry,
-    "remove_entry": lambda t, a: t.remove_entry(_required(a, "entry_id")),
+    "remove_entry": lambda t, a: corrections.remove(t, _required(a, "entry_id")),
     "what_fits": lambda t, a: t.what_fits(_number(a, "kcal_left"), _number(a, "protein_short")),
     "weekly_review": lambda t, a: t.weekly_review(a.get("date")),
     "progress": lambda t, a: t.progress(),
@@ -513,7 +585,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "set_targets": lambda t, a: t.set_targets(
         int(_number(a, "target_kcal")) if a.get("target_kcal") is not None else None,
         _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
-        int(_number(a, "gym_days")) if a.get("gym_days") is not None else None,
+        int(_number(a, "gym_days")) if a.get("gym_days") is not None else None, a.get("unit"),
     ),
     "about_me": lambda t, a: t.about(),
 }

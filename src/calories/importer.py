@@ -18,7 +18,7 @@ from .parse import Log, link_foods, parse
 from .store import Statement
 from .text import to_number
 
-IMPORTED_TABLES = ["entries", "weigh_ins", "workouts", "events", "days", "rules", "profile", "notes"]
+IMPORTED_TABLES = ["entries", "weigh_ins", "workouts", "events", "sleep", "days", "rules", "profile", "notes"]
 
 # Read from the rules and the profile when the log states them.
 SETTING_PATTERNS = [
@@ -245,6 +245,14 @@ def statements_for(log: Log, findings: list[Finding], source_name: str, source_t
             (
                 "INSERT INTO workouts (date, summary, kcal_estimate, details, source) VALUES (?, ?, ?, ?, 'import')",
                 (when.isoformat(), slot["summary"], slot["kcal"], "\n".join(slot["details"]) or None),
+            )
+        )
+
+    for night in log.nights:
+        out.append(
+            (
+                "INSERT INTO sleep (date, asleep, awake, hours, feel, note, source) VALUES (?, ?, ?, ?, ?, ?, 'import')",
+                (night.date.isoformat(), night.asleep, night.awake, night.hours, night.feel, night.note),
             )
         )
 

@@ -1,0 +1,79 @@
+"""Nights: when the owner fell asleep and woke up, how long that is, and how it felt.
+
+A night belongs to the day they woke up, however late they went to bed.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+CLOCK = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?m\.?)?\s*$", re.I)
+LONGEST = 16  # hours: past this, one of the two times was misheard
+
+
+def clock(text: Any) -> str:
+    """'1', '01:00', '11:30 pm' -> 'HH:MM'. ValueError when it isn't a time."""
+    match = CLOCK.match(str(text))
+    if not match:
+        raise ValueError(f"{text} isn't a time; give it as HH:MM")
+    hour, minute = int(match[1]), int(match[2] or 0)
+    if match[3]:
+        if not 1 <= hour <= 12:
+            raise ValueError(f"{text} isn't a time; give it as HH:MM")
+        hour = hour % 12 + (12 if match[3].lower() == "p" else 0)
+    if hour > 23 or minute > 59:
+        raise ValueError(f"{text} isn't a time; give it as HH:MM")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def span(asleep: str, awake: str) -> float:
+    """Hours from one clock time to the next: '23:30' to '07:00' is 7.5."""
+    minutes = [int(t[:2]) * 60 + int(t[3:5]) for t in (asleep, awake)]
+    return (minutes[1] - minutes[0]) % (24 * 60) / 60
+
+
+def merge(before: dict[str, Any] | None, said: dict[str, Any]) -> dict[str, Any]:
+    """The night after what was just said about it; what wasn't mentioned stays as it was.
+    ValueError, in words to pass on, when it doesn't add up."""
+    night = {key: (before or {}).get(key) for key in ("asleep", "awake", "hours", "feel", "note")}
+    said = {key: value for key, value in said.items() if value is not None}
+    for key in ("asleep", "awake"):
+        if key in said:
+            night[key] = clock(said[key])
+    if "note" in said:
+        night["note"] = str(said["note"]).strip() or None
+    if "feel" in said:
+        if not 1 <= float(said["feel"]) <= 5:
+            raise ValueError("how it felt goes from 1 (awful) to 5 (great)")
+        night["feel"] = int(round(float(said["feel"])))
+    between = span(night["asleep"], night["awake"]) if night["asleep"] and night["awake"] else None
+    if "hours" in said:
+        night["hours"] = float(said["hours"])  # can be less than the time in bed: awake for a while
+        if between is not None and night["hours"] > between + 0.01:
+            if "asleep" in said or "awake" in said:
+                raise ValueError(f"{hours_text(night['hours'])} is longer than {night['asleep']} to {night['awake']}")
+            night["asleep"] = night["awake"] = None  # the earlier times were wrong
+    elif between is not None and ("asleep" in said or "awake" in said):
+        night["hours"] = between
+    if not night["hours"]:
+        raise ValueError("say when they fell asleep and woke up, or how many hours they slept")
+    if not 0 < night["hours"] <= LONGEST:
+        raise ValueError(f"that comes to {hours_text(night['hours'])}; check the two times")
+    night["hours"] = round(night["hours"], 2)
+    return night
+
+
+def hours_text(hours: float) -> str:
+    """7.5 -> '7 h 30 min'"""
+    minutes = round(hours * 60)
+    return f"{minutes // 60} h" + (f" {minutes % 60} min" if minutes % 60 else "")
+
+
+def night_text(night: dict[str, Any]) -> str:
+    text = hours_text(night["hours"])
+    if night.get("asleep") and night.get("awake"):
+        text += f" ({night['asleep']} to {night['awake']})"
+    if night.get("feel"):
+        text += f", felt {night['feel']} of 5"
+    return text

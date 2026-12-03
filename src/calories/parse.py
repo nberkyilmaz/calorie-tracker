@@ -26,6 +26,10 @@ DAY_HEADING = re.compile(
 )
 SUMMARY_DATE = re.compile(r"^" + _DAY_DATE + r"$", re.I)
 WORKOUT_DETAIL = re.compile(r"^" + _DAY_DATE + r":\s*(?P<text>.+)$", re.I)
+NIGHT = re.compile(
+    r"^" + _DAY_DATE + r":\s*(?P<h>\d+) h(?: (?P<min>\d+) min)?(?: \((?P<asleep>\d\d:\d\d) to (?P<awake>\d\d:\d\d)\))?"
+    r"(?:, felt (?P<feel>[1-5]) of 5)?(?:\. (?P<note>.+))?$", re.I
+)
 ENTRY = re.compile(r"^(?P<text>.+):\s*(?P<kcal>\d[\d,]*)(?:\s*kcal)?\s*(?:\((?P<note>.*)\))?\s*$")
 LIKELY = re.compile(r"likely\s+(?:about\s+)?(?P<lo>\d[\d,]*)(?:\s*(?:to|-|–)\s*(?P<hi>\d[\d,]*))?", re.I)
 EXERCISE = re.compile(
@@ -45,7 +49,7 @@ UPDATED_DATE = re.compile(
     re.I,
 )
 # Units written short or said in full: '50 grams' of dates must never read as 50 dates.
-_G = r"(?:g|grams?)"
+_G = r"(?:g|gr|grams?)"
 _ML = r"(?:ml|millilit(?:re|er)s?)"
 GRAMS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*" + _G + r"\b", re.I)
 ML = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*to\s*(\d+(?:\.\d+)?))?\s*" + _ML + r"\b", re.I)
@@ -117,6 +121,16 @@ class WeighIn:
 
 
 @dataclass
+class Night:
+    date: date  # the day they woke up
+    hours: float
+    asleep: str | None = None
+    awake: str | None = None
+    feel: int | None = None
+    note: str | None = None
+
+
+@dataclass
 class Event:
     date: date
     text: str
@@ -134,6 +148,7 @@ class Log:
     weigh_ins: list[WeighIn] = field(default_factory=list)
     days: list[Day] = field(default_factory=list)
     workout_details: list[tuple[date, str]] = field(default_factory=list)
+    nights: list[Night] = field(default_factory=list)
     foods: list[Food] = field(default_factory=list)
     notes: list[tuple[str, str]] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
@@ -180,6 +195,7 @@ def parse(text: str, year: int | None = None) -> Log:
         "summary": _summary,
         "detail": _detail,
         "workouts": _workouts,
+        "sleep": _sleep,
         "labels": _labels,
         "estimates": _estimates,
         "notes": _notes,
@@ -223,6 +239,7 @@ def _section_kind(heading: str) -> str:
         ("rules", "rules"),
         ("profile", "profile"),
         ("workout details", "workouts"),
+        ("sleep", "sleep"),
         ("daily summary", "summary"),
         ("daily detail", "detail"),
         ("food reference", "labels"),
@@ -508,6 +525,18 @@ def _workouts(log: Log, heading: str, lines: list[str], dates: DateResolver) -> 
     for _, text in _items(lines):
         if match := WORKOUT_DETAIL.match(text):
             log.workout_details.append((dates.resolve(match["mon"], match["d"]), match["text"].strip()))
+        else:
+            log.notes.append((heading, text))
+
+
+def _sleep(log: Log, heading: str, lines: list[str], dates: DateResolver) -> None:
+    for _, text in _items(lines):
+        if match := NIGHT.match(text):
+            hours = int(match["h"]) + int(match["min"] or 0) / 60
+            log.nights.append(Night(
+                dates.resolve(match["mon"], match["d"]), round(hours, 2), match["asleep"], match["awake"],
+                int(match["feel"]) if match["feel"] else None, match["note"],
+            ))
         else:
             log.notes.append((heading, text))
 

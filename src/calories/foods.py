@@ -183,6 +183,7 @@ WORD = re.compile(r"[^\W\d_]+")
 STOPWORDS = {
     "a", "an", "the", "of", "with", "and", "or", "at", "in", "on", "for", "to", "no", "per",
     "about", "plus", "some", "little", "more", "half", "extra", "without", "from", "each", "type",
+    "ve", "ile", "bir", "adet", "tane",  # Turkish: and, with, a, pieces
 }
 # How it was made or served: says nothing about which food it is.
 PREPARATION = {

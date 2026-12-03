@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import analytics, lifts
+from . import analytics, lifts, sleep
 from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, week_start, zone_name
@@ -366,12 +366,19 @@ class Tracker:
 
     async def day_summary(self, day: str | None = None, detail: bool = False) -> Reply:
         when = await self.day(day)
-        entries, day_rows, workouts, weights = await self.store.many([
+        targets = await self.targets()
+        entries, day_rows, workouts, weights, nights, sets, notes = await self.store.many([
             self._entries_query(when, when),
             ("SELECT * FROM days WHERE date = ?", (when.isoformat(),)),
-            ("SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL", (when.isoformat(),)),
-            ("SELECT * FROM weigh_ins WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),)),
+            *(
+                (f"SELECT * FROM {table} WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),))
+                for table in ("workouts", "weigh_ins", "sleep", "lifts", "events")
+            ),
         ])
+
+        def number(letter: str, row: dict[str, Any]) -> str:
+            return f"[#{letter}{row['id']}] " if detail else ""
+
         line = await self._day_line(when, analytics.day_totals(entries, day_rows))
         parts = [line["text"]]
         data = line["data"]
@@ -382,9 +389,17 @@ class Tracker:
         if data["likely_low"] != data["kcal"] or data["likely_high"] != data["kcal"]:
             parts.append(f"Likely {kcal_text(data['likely_low'])} to {kcal_text(data['likely_high'])}.")
         if weights:
-            parts.append("Weighed " + ", ".join(f"{w['lb']:g} lb ({w['kind']})" for w in weights) + ".")
+            parts.append("Weighed " + ", ".join(f"{number('w', w)}{targets.weight(w['lb'])} ({w['kind']})" for w in weights) + ".")
+        if nights:
+            parts.append("Slept " + "; ".join(number("s", n) + sleep.night_text(n) for n in nights) + ".")
         if workouts:
-            parts.append("Exercise: " + "; ".join(w["summary"] for w in workouts) + " (not eaten back).")
+            parts.append("Exercise: " + "; ".join(number("x", w) + w["summary"] for w in workouts) + " (not eaten back).")
+        if detail and sets:
+            parts.append("Sets: " + "; ".join(
+                number("g", s) + lifts.set_line(s["exercise"], s["sets"], s["reps"], s["weight_lb"]) for s in sets
+            ) + ".")
+        if detail and notes:
+            parts.append("Notes: " + "; ".join(number("n", n) + n["text"].rstrip(".") for n in notes) + ".")
         if detail and entries:
             parts.append("Items: " + "; ".join(f"[#{e['id']}] {e['text']}: {e['kcal']}" for e in entries) + ".")
         elif entries:
@@ -396,7 +411,7 @@ class Tracker:
             for e in entries
         ]
         data["workouts"] = [w["summary"] for w in workouts]
-        data["weigh_ins"] = [{"lb": w["lb"], "kind": w["kind"]} for w in weights]
+        data["weigh_ins"] = [{"id": w["id"], "lb": w["lb"], "kind": w["kind"]} for w in weights]
         return Reply(" ".join(parts), data)
 
     async def friend_message(self, day: str | None = None) -> Reply:
@@ -436,6 +451,8 @@ class Tracker:
         protein = data["protein_g"] or 0
         if targets.protein_low and protein < targets.protein_low:
             text += f" Protein is {round(targets.protein_low - protein)} g short."
+        if "friend" not in targets.extras:
+            return Reply(text, data)
         message = (await self.friend_message()).data["message"]
         return Reply(f"{text} For your friend: {message}", {**data, "friend_message": message})
 
@@ -525,29 +542,52 @@ class Tracker:
 
     # --- weight, exercise, events -----------------------------------------------
 
-    async def log_weight(self, weight: float, unit: str = "lb", kind: str = "morning", day: str | None = None,
+    def stamp(self) -> str:
+        return self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def log_weight(self, weight: float, unit: str | None = None, kind: str | None = None, day: str | None = None,
                          time: str | None = None, note: str | None = None) -> Reply:
-        lb = float(weight) * analytics.LB_PER_KG if unit.lower().startswith("kg") else float(weight)
-        if not 60 <= lb <= 700:
-            return Reply(f"{weight} {unit} doesn't look like a body weight; nothing logged.", error=True)
-        kind = kind if kind in ("morning", "daytime", "other") else "morning"
+        targets = await self.targets()
+        unit = unit or targets.unit
+        lb = body_pounds(weight, unit)
+        if lb is None:
+            return Reply(f"{weight:g} {unit} doesn't look like a body weight; nothing logged.", error=True)
         when = await self.day(day)
         clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
-        new_id = await self.store.run(
+        earlier = await one(
+            self.store, "SELECT * FROM weigh_ins WHERE date = ? AND kind = 'morning' AND deleted_at IS NULL ORDER BY id LIMIT 1",
+            (when.isoformat(),),
+        )
+        asked = kind
+        if kind not in ("morning", "daytime", "other"):
+            kind = "other" if earlier else "morning"
+        # One morning weigh-in a day: a second one, said to be the morning's, is a correction.
+        statements = [drop_mornings(when, self.stamp())] if kind == "morning" and earlier else []
+        statements.append((
             "INSERT INTO weigh_ins (date, time, lb, kind, note, source) VALUES (?, ?, ?, ?, ?, 'voice')",
             (when.isoformat(), clock, round(lb, 1), kind, note),
-        )
+        ))
+        await self.store.batch(statements)
+        new = await one(self.store, "SELECT id FROM weigh_ins WHERE date = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", (when.isoformat(),))
+        new_id = new["id"] if new else None
         points = await self.morning_points()
-        text = f"Logged {lb:.1f} lb ({lb / analytics.LB_PER_KG:.1f} kg), {kind}."
-        if kind != "morning":
+        text = f"Logged {targets.weight(lb)}" + (f" ({lb / analytics.LB_PER_KG:.1f} kg)" if targets.unit == "lb" else "") + f", {kind}."
+        if len(statements) > 1:
+            text += f" It replaces the {targets.weight(earlier['lb'])} from that morning."
+        elif kind != "morning" and earlier and asked is None:
+            text += (
+                f" The {targets.weight(earlier['lb'])} from that morning still counts for the trend. If this one should "
+                "replace it, log it again with kind 'morning'."
+            )
+        elif kind != "morning":
             text += " Only morning weigh-ins count toward the trend."
         week = analytics.average_between(points, when - timedelta(days=6), when)
         before = analytics.average_between(points, when - timedelta(days=13), when - timedelta(days=7))
         if week[0] is not None and week[1] >= 2:
-            text += f" 7-day average {week[0]:.1f} over {week[1]} mornings"
+            text += f" 7-day average {targets.weight_number(week[0])} over {week[1]} mornings"
             if before[0] is not None:
                 change = week[0] - before[0]
-                text += f", {'down' if change < 0 else 'up'} {abs(change):.1f} from the week before"
+                text += f", {'down' if change < 0 else 'up'} {targets.weight_number(abs(change))} from the week before"
             text += "."
         text += " Judge it by the weekly average, not one morning."
         return Reply(text, {"id": new_id, "lb": round(lb, 1), "kind": kind, "date": when.isoformat()})
@@ -574,6 +614,38 @@ class Tracker:
         )
         where = "with the gym lifts" if lifts.TRAINING_NOTE.match(text) else "on the weight chart"
         return Reply(f"Noted for {when:%b} {when.day}: {text.strip().rstrip('.')}. It will show {where}.", {"id": new_id})
+
+    async def log_sleep(self, asleep: str | None = None, awake: str | None = None, hours: float | None = None,
+                        feel: float | None = None, day: str | None = None, note: str | None = None) -> Reply:
+        """One night per day: saying more about it, or something else, changes the same night."""
+        when = await self.day(day)
+        before = await one(
+            self.store, "SELECT * FROM sleep WHERE date = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", (when.isoformat(),)
+        )
+        try:
+            night = sleep.merge(before, {"asleep": asleep, "awake": awake, "hours": hours, "feel": feel, "note": note})
+        except ValueError as error:
+            return Reply(f"Nothing logged: {error}.", error=True)
+        values = tuple(night[key] for key in ("asleep", "awake", "hours", "feel", "note"))
+        if before:
+            await self.store.run("UPDATE sleep SET asleep = ?, awake = ?, hours = ?, feel = ?, note = ? WHERE id = ?", (*values, before["id"]))
+        else:
+            await self.store.run(
+                "INSERT INTO sleep (asleep, awake, hours, feel, note, date, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
+                (*values, when.isoformat()),
+            )
+        today = await self.today()
+        whose = "last night" if when == today else f"the night before {day_name(when, today)}"
+        text = f"{'Changed' if before else 'Logged'} {whose}: {sleep.night_text(night)}."
+        week = await self.nights(when - timedelta(days=6), when)
+        if len(week) >= 2:
+            text += f" Averaging {sleep.hours_text(sum(n['hours'] for n in week) / len(week))} over the last {len(week)} nights logged."
+        return Reply(text, {"date": when.isoformat(), **night})
+
+    async def nights(self, start: date, end: date) -> list[dict[str, Any]]:
+        return await self.store.all(
+            "SELECT * FROM sleep WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date", (start.isoformat(), end.isoformat())
+        )
 
     # --- lifts ---------------------------------------------------------------------------
 
@@ -610,10 +682,7 @@ class Tracker:
                 "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, note, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
                 (when.isoformat(), name, sets, reps, round(lb, 1), item.get("note")),
             ))
-            if lifts.is_assisted(name):
-                line = f"{name} {sets} x {reps} with {lb:g} lb of help"
-            else:
-                line = f"{name} {sets} x {reps} at " + (f"{lb:g} lb" if lb > 0 else "bodyweight")
+            line = lifts.set_line(name, sets, reps, round(lb, 1))
             lines.append(line)
             estimate = lifts.set_max(name, lb, reps)
             text = line + (f", estimated max {estimate:.0f}" if estimate else "")
@@ -627,6 +696,12 @@ class Tracker:
                 gap = goals[name] - reached
                 text += f"; {gap:.0f} lb from {goals[name]:g}" if gap > 0 else f"; past the {goals[name]:g} goal"
             said.append(text)
+        statements.append(await self.gym_session(when, names, lines))
+        await self.store.batch(statements)
+        return Reply("Logged " + "; ".join(said) + ".", {"date": when.isoformat(), "lifts": lines})
+
+    async def gym_session(self, when: date, names: list[str], lines: list[str]) -> tuple[str, tuple]:
+        """The day's gym workout, with these sets added to its details (or a new one for them)."""
         gym = await one(
             self.store,
             "SELECT id, details FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY id LIMIT 1",
@@ -635,14 +710,11 @@ class Tracker:
         detail = "Gym: " + "; ".join(lines)
         if gym:
             joined = (gym.get("details") + "\n" if gym.get("details") else "") + detail
-            statements.append(("UPDATE workouts SET details = ? WHERE id = ?", (joined, gym["id"])))
-        else:
-            statements.append((
-                "INSERT INTO workouts (date, summary, details, source) VALUES (?, ?, ?, 'voice')",
-                (when.isoformat(), "Gym: " + ", ".join(dict.fromkeys(names)), detail),
-            ))
-        await self.store.batch(statements)
-        return Reply("Logged " + "; ".join(said) + ".", {"date": when.isoformat(), "lifts": lines})
+            return "UPDATE workouts SET details = ? WHERE id = ?", (joined, gym["id"])
+        return (
+            "INSERT INTO workouts (date, summary, details, source) VALUES (?, ?, ?, 'voice')",
+            (when.isoformat(), "Gym: " + ", ".join(dict.fromkeys(names)), detail),
+        )
 
     async def gym(self) -> dict[str, Any]:
         """Every lift by push, pull and legs, when each was last trained, and the notes about training."""
@@ -738,8 +810,7 @@ class Tracker:
         entry = await self._entry(entry_id)
         if not entry:
             return Reply(f"No entry {entry_id}. Ask for the day's items with detail to see the numbers.", error=True)
-        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
-        await self.store.run("UPDATE entries SET deleted_at = ? WHERE id = ?", (stamp, entry["id"]))
+        await self.store.run("UPDATE entries SET deleted_at = ? WHERE id = ?", (self.stamp(), entry["id"]))
         line = await self._day_line(date.fromisoformat(entry["date"]))
         return Reply(f"Removed {entry['text']} ({entry['kcal']}). {line['text']}", {"id": entry["id"], "day": line["data"]})
 
@@ -796,7 +867,14 @@ class Tracker:
                                       (start.isoformat(), (start + timedelta(days=6)).isoformat()))
         events = [e for e in events if not lifts.TRAINING_NOTE.match(e["text"])]
         week = analytics.week_review(when, today, totals, points, workouts, events, targets)
-        return Reply(speak_week(week, targets), week_data(week))
+        text, data = speak_week(week, targets), week_data(week)
+        if nights := await self.nights(start, start + timedelta(days=6)):
+            average = sum(n["hours"] for n in nights) / len(nights)
+            text += f" Slept {sleep.hours_text(average)} a night over {len(nights)} night{'s' if len(nights) != 1 else ''}"
+            felt = [n["feel"] for n in nights if n["feel"]]
+            text += f", felt {sum(felt) / len(felt):.1f} of 5." if felt else "."
+            data["sleep_hours"] = round(average, 2)
+        return Reply(text, data)
 
     async def progress(self) -> Reply:
         today = await self.today()
@@ -811,16 +889,17 @@ class Tracker:
         if not points:
             parts.append("No morning weigh-ins yet.")
         else:
-            parts.append(f"Last morning weigh-in {points[-1][1]:.1f} lb on {points[-1][0]:%b} {points[-1][0].day}.")
-            parts.append(f"7-day average {rolling[-1][1]:.1f}, smoothed trend {trend[-1][1]:.1f}.")
+            parts.append(f"Last morning weigh-in {targets.weight(points[-1][1])} on {points[-1][0]:%b} {points[-1][0].day}.")
+            parts.append(f"7-day average {targets.weight_number(rolling[-1][1])}, smoothed trend {targets.weight_number(trend[-1][1])}.")
         if slope is not None:
-            parts.append(f"Changing {abs(slope):.1f} lb a week {'down' if slope < 0 else 'up'}.")
+            parts.append(f"Changing {targets.weight(abs(slope))} a week {'down' if slope < 0 else 'up'}.")
         else:
             parts.append("Too few weigh-ins yet for a rate: it needs 5 mornings across a week.")
         goal = analytics.goal_date(trend[-1][1] if trend else None, targets.goal_kg, slope, today)
         if targets.goal_kg:
             goal_lb = targets.goal_kg * analytics.LB_PER_KG
-            parts.append(f"Goal {targets.goal_kg:g} kg ({goal_lb:.0f} lb)" + (f", around {goal:%b} {goal.day}, {goal.year} at this rate." if goal else "."))
+            in_lb = f" ({goal_lb:.0f} lb)" if targets.unit == "lb" else ""
+            parts.append(f"Goal {targets.goal_kg:g} kg{in_lb}" + (f", around {goal:%b} {goal.day}, {goal.year} at this rate." if goal else "."))
         if burn.ready:
             parts.append(
                 f"Maintenance from your own data: about {round(burn.likely or 0, -1):,.0f} kcal "
@@ -870,12 +949,11 @@ class Tracker:
     # --- settings and context ------------------------------------------------------------
 
     async def save_settings(self, changes: dict[str, str]) -> None:
-        stamp = self._now().strftime("%Y-%m-%dT%H:%M:%SZ")
         await self.store.batch([
             (
                 "INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'owner', ?) "
                 "ON CONFLICT (key) DO UPDATE SET value = excluded.value, source = 'owner', updated_at = excluded.updated_at",
-                (key, value, stamp),
+                (key, value, self.stamp()),
             )
             for key, value in changes.items()
         ])
@@ -883,8 +961,10 @@ class Tracker:
 
     async def set_targets(self, target_kcal: int | None = None, protein_low: float | None = None,
                           protein_high: float | None = None, goal_kg: float | None = None,
-                          timezone_name: str | None = None, gym_days: int | None = None) -> Reply:
+                          timezone_name: str | None = None, gym_days: int | None = None, unit: str | None = None) -> Reply:
         changes: dict[str, str] = {}
+        if unit:
+            changes["unit"] = "kg" if unit.lower().startswith("k") else "lb"
         if gym_days is not None:
             changes["gym_days"] = str(max(1, min(7, int(gym_days))))
         if target_kcal is not None:
@@ -910,7 +990,7 @@ class Tracker:
             lines.append(f"Protein {targets.protein_low:g} to {targets.protein_high or targets.protein_low:g} g.")
         if targets.goal_kg:
             lines.append(f"Goal weight {targets.goal_kg:g} kg.")
-        lines.append(f"Time zone {targets.zone}.")
+        lines.append(f"Weights in {targets.unit}. Time zone {targets.zone}.")
         meals = await self.meals()
         if meals:
             lines.append("Saved meals: " + ", ".join(m["name"] for m in meals) + ".")
@@ -923,18 +1003,42 @@ class Tracker:
     async def instructions(self) -> str:
         targets = await self.targets()
         rules = await self.store.all("SELECT text FROM rules ORDER BY id")
+        gym, nights = "gym" in targets.extras, "sleep" in targets.extras
         text = (
-            "This connector is the owner's food, weight and training log. It is used mostly by voice, so keep "
-            "answers short and speakable. Log every food the owner mentions with log_food, one item per food, as "
-            "they said it. If they give grams or a count of something in their food list, leave kcal out and the "
+            f"This connector is the owner's food{', weight and training' if gym else ' and weight'} log. It is used mostly "
+            "by voice, so keep answers short and speakable. Log every food the owner mentions with log_food, one item per "
+            "food, as they said it. If they give grams or a count of something in their food list, leave kcal out and the "
             "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
-            "After logging, tell them the running total and what is left (log_food returns it). Exercise is noted "
-            "with log_workout and never eaten back; gym sets with log_lifts. When they ask what to train, use "
-            "lift_progress with day 'next', or with the push, pull or leg day they name. Morning weigh-ins go in with "
-            "log_weight; judge progress by the weekly average. 'My usual breakfast' and the like are saved meals "
-            "(log_meal). For corrections use fix_entry or remove_entry with 'last'. When eating out, pass the "
-            f"place. The daily target is {targets.kcal:,} kcal."
+            "After logging, tell them the running total and what is left (log_food returns it). "
         )
+        if gym:
+            text += (
+                "Exercise is noted with log_workout and never eaten back; gym sets with log_lifts. When they ask what to "
+                "train, use lift_progress with day 'next', or with the push, pull or leg day they name. "
+            )
+        text += "Morning weigh-ins go in with log_weight; judge progress by the weekly average. "
+        if nights:
+            text += "How they slept goes in with log_sleep, not as a note. "
+        others = ["a weigh-in", *(["a gym set", "a workout"] if gym else []), *(["a night"] if nights else [])]
+        text += (
+            "'My usual breakfast' and the like are saved meals (log_meal). Anything logged can be corrected: use fix_entry "
+            f"or remove_entry for a food, {', '.join(others)} or a note, and never log a second one to correct the first. "
+            "When eating out, pass the place. "
+        )
+        if targets.chosen:
+            text += f"The daily target is {targets.kcal:,} kcal."
+        else:
+            text += (
+                f"The owner hasn't chosen a daily target yet, so {targets.kcal:,} kcal is only a placeholder: in the first "
+                "conversation, ask for their target and their goal weight and save both with set_targets."
+            )
+        if targets.unit == "kg":
+            text += " Say body weights in kg."
+        if targets.language in LANGUAGES:
+            text += (
+                f" The owner speaks {LANGUAGES[targets.language]}: always answer in {LANGUAGES[targets.language]}, translate what "
+                "these tools return, and save foods, meals and notes in the owner's own words, without translating them."
+            )
         if rules:
             text += " The owner's own rules: " + " ".join(r["text"] for r in rules)
         return text
@@ -990,7 +1094,7 @@ class Tracker:
                 for e in entries if e["date"] == today.isoformat()
             ],
             "foods": [
-                {"id": f["id"], "name": f["name"], "basis": f["basis"], "text": describe_food(food_from_row(f))}
+                {"id": f["id"], "name": f["name"], "basis": f["basis"], "text": describe_food(food_from_row(f), targets.language)}
                 for f in foods
             ],
             "checks": checks,
@@ -1001,7 +1105,12 @@ class Tracker:
 # --- speech -------------------------------------------------------------------
 
 
-def describe_food(food: Food) -> str:
+LANGUAGES = {"tr": "Turkish"}
+
+
+def describe_food(food: Food, language: str | None = None) -> str:
+    if language == "tr":
+        return _describe_food_tr(food)
     kind = "label" if food.basis == "label" else "estimate"
     if food.kcal_high is not None and food.amount:
         unit = {"g": " g", "ml": " ml"}.get(food.unit or "", "")
@@ -1020,6 +1129,37 @@ def describe_food(food: Food) -> str:
     if food.place:
         text += f", at {food.place}"
     return text + "."
+
+
+def _describe_food_tr(food: Food) -> str:
+    """For the page in Turkish: 'Süzme yoğurt (etiket): 100 g = 60 kcal, 10 g protein.'"""
+    kind = "etiket" if food.basis == "label" else "tahmin"
+    if food.kcal_high is not None and food.amount:
+        unit = {"g": "g", "ml": "ml"}.get(food.unit or "", "adet")
+        text = f"{food.name} ({kind}): {food.amount:g} {unit} = {kcal_text(food.kcal_high)} kcal"
+    elif food.piece_kcal_high is not None:
+        text = f"{food.name} ({kind}): 1 adet = {kcal_text(food.piece_kcal_high)} kcal"
+    else:
+        text = f"{food.name} ({kind})" + (f": {food.notes}" if food.notes else "")
+    if food.protein_g is not None:
+        text += f", {food.protein_g:g} g protein"
+    if food.place:
+        text += f", {food.place}"
+    return text + "."
+
+
+def body_pounds(weight: float, unit: str) -> float | None:
+    """A body weight in lb, or None when it can't be one."""
+    lb = float(weight) * analytics.LB_PER_KG if unit.lower().startswith("k") else float(weight)
+    return lb if 60 <= lb <= 700 else None
+
+
+def drop_mornings(when: date, stamp: str, keep: int = 0) -> tuple[str, tuple]:
+    """Takes the day's other morning weigh-ins out, so that one counts."""
+    return (
+        "UPDATE weigh_ins SET deleted_at = ? WHERE date = ? AND kind = 'morning' AND deleted_at IS NULL AND id <> ?",
+        (stamp, when.isoformat(), keep),
+    )
 
 
 def short_note(text: str, limit: int = 80) -> str:
@@ -1072,7 +1212,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
             parts.append(
                 f"Well under on {len(week.far_under)} ("
                 + ", ".join(f"{d:%a}" for d in week.far_under)
-                + "): eating too little stalls the gym work too."
+                + ("): eating too little stalls the gym work too." if "gym" in targets.extras else ").")
             )
         if week.protein_days:
             line = f"Protein averaged {round(week.avg_protein)} g"
@@ -1084,9 +1224,9 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
     else:
         parts.append("No days logged.")
     if week.avg_weight is not None:
-        line = f"Weight averaged {week.avg_weight:.1f} lb over {week.weigh_ins} mornings"
+        line = f"Weight averaged {targets.weight(week.avg_weight)} over {week.weigh_ins} mornings"
         if week.change is not None:
-            line += f", {'down' if week.change < 0 else 'up'} {abs(week.change):.1f} from the week before"
+            line += f", {'down' if week.change < 0 else 'up'} {targets.weight_number(abs(week.change))} from the week before"
         parts.append(line + ".")
     if week.stalled is True:
         parts.append("The average hasn't dropped in two weeks: by the rule, trim 100 to 200 kcal.")

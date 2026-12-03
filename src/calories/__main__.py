@@ -49,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
 
     schema = commands.add_parser("schema-sql", help="write the schema alone, to bring D1 up to date (new tables only)")
     schema.add_argument("--out", type=Path, default=DATA / "schema.sql")
+    schema.add_argument("--unit", choices=["lb", "kg"], help="for a new person: what they weigh themselves in")
+    schema.add_argument("--language", choices=["tr"], help="for a new person: what they speak, when it isn't English")
+    schema.add_argument("--extras", help="for a new person: of gym,sleep,friend the ones they want, or none")
 
     back = commands.add_parser("backup", help="save a checked copy of the live database in data/backups/")
     back.add_argument("--url", help="the Worker's address; defaults to the one in data/.url")
@@ -72,7 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_export(args))
     if args.command == "schema-sql":
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_bytes("".join(f"{statement};\n" for statement in schema_statements()).encode("utf-8"))
+        chosen = [(key, value) for key in ("unit", "language", "extras") if (value := getattr(args, key))]
+        settings = render([
+            ("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", pair)
+            for pair in chosen
+        ])
+        args.out.write_bytes(("".join(f"{statement};\n" for statement in schema_statements()) + settings.lstrip()).encode("utf-8"))
         print(f"Wrote {_shown(args.out)}")
         return 0
     if args.command == "backup":
@@ -124,6 +132,7 @@ async def _export(args: argparse.Namespace) -> int:
 
 
 def _backup(args: argparse.Namespace) -> int:
+    """Everyone's log: the token in data/.token, and data/.token-2 and so on for more people."""
     import json
     import time
     from datetime import datetime
@@ -141,28 +150,36 @@ def _backup(args: argparse.Namespace) -> int:
 
     try:
         url = (args.url or (DATA / ".url").read_text(encoding="utf-8")).strip().rstrip("/")
-        token = (DATA / ".token").read_text(encoding="utf-8").strip()
+        tokens = {"": (DATA / ".token").read_text(encoding="utf-8").strip()}
+        for path in sorted(DATA.glob(".token-*")):
+            tokens[path.name.removeprefix(".token")] = path.read_text(encoding="utf-8").strip()
     except OSError as error:
         note(f"FAILED: {error}")
         return 2
 
-    def call(path: str, method: str = "GET") -> dict:
-        headers = {"Authorization": f"Bearer {token}", "User-Agent": "calorie-tracker-backup"}
-        with urlopen(Request(url + path, headers=headers, method=method), timeout=60) as response:
-            return json.loads(response.read())
+    def save(person: str, token: str) -> bool:
+        def call(path: str, method: str = "GET") -> dict:
+            headers = {"Authorization": f"Bearer {token}", "User-Agent": "calorie-tracker-backup"}
+            with urlopen(Request(url + path, headers=headers, method=method), timeout=60) as response:
+                return json.loads(response.read())
 
-    for attempt in range(1, args.tries + 1):
-        try:
-            out = args.out / f"calories-{date.today()}.db"
-            saved = copy(call, out)
-            call("/api/backup", "POST")
-            note(f"Saved {_shown(out)}: {saved['entries']} entries, {saved['weigh_ins']} weigh-ins, {saved['lifts']} sets")
-            return 0
-        except Exception as error:  # any failure has to end up in the log, whatever it is
-            note(f"FAILED (try {attempt} of {args.tries}): {type(error).__name__}: {error}")
-            if attempt < args.tries:
-                time.sleep(60)
-    return 1
+        out = args.out / f"calories{person}-{date.today()}.db"
+        for attempt in range(1, args.tries + 1):
+            try:
+                saved = copy(call, out)
+                call("/api/backup", "POST")
+                note(
+                    f"Saved {_shown(out)}: {saved['entries']} entries, {saved['weigh_ins']} weigh-ins, "
+                    f"{saved['lifts']} sets, {saved.get('sleep', 0)} nights"
+                )
+                return True
+            except Exception as error:  # any failure has to end up in the log, whatever it is
+                note(f"FAILED {out.name} (try {attempt} of {args.tries}): {type(error).__name__}: {error}")
+                if attempt < args.tries:
+                    time.sleep(60)
+        return False
+
+    return 0 if all([save(person, token) for person, token in tokens.items()]) else 1
 
 
 def _seed_sql(args: argparse.Namespace) -> int:
