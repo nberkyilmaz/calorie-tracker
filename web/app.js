@@ -239,7 +239,7 @@ let tab = null;
 
 function drawCharts() {
   // A chart is as wide as its card, so it is drawn when its tab is showing.
-  if (tab === "weight") { drawWeight(); drawWaist(); }
+  if (tab === "weight") { drawWeight(); drawSleep(); drawWaist(); }
   if (tab === "food") drawCalories();
 }
 
@@ -605,6 +605,7 @@ function drawFacts() {
   } else {
     facts.push([say("Weight"), say("Not weighed in yet")]);
   }
+  if (data.sleep.last) facts.push([say("Sleep"), nightText(data.sleep.last)]);
   for (const w of data.workouts.filter((item) => item.date === data.today)) {
     const parts = [sessionName(w.summary), lengthText(w)].filter(Boolean);
     if (w.kcal_estimate && !/\(about/.test(w.summary)) parts.push(say("about {kcal} kcal", { kcal: fmt(w.kcal_estimate) }));
@@ -622,8 +623,8 @@ function drawFacts() {
 }
 
 function drawWeek() {
-  const now = data.week;
-  const before = data.last_week;
+  const now = { ...data.week, sleep: data.sleep.week.hours };
+  const before = { ...data.last_week, sleep: data.sleep.last_week.hours };
   const t = data.targets;
   const grams = (n) => (n == null ? "–" : `${fmt(n)} g`);
   const change = (n) => (n == null ? "–" : `${n < 0 ? "−" : "+"}${weightText(Math.abs(n))}`);
@@ -637,6 +638,7 @@ function drawWeek() {
     [say("Protein"), grams, "avg_protein"],
     [say("Fibre"), grams, "avg_fibre"],
     [say("Weight change"), change, "change"],
+    ...(data.sleep.week.nights || data.sleep.last_week.nights ? [[say("Sleep a night"), (n) => (n == null ? "–" : hoursText(n)), "sleep"]] : []),
     ...(keeps("gym") ? [[say("Workouts"), (list) => String(list.length), "workouts"]] : []),
     [say("Days of food logged"), String, "logged_days"],
   ];

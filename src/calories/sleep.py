@@ -6,7 +6,7 @@ A night belongs to the day they woke up, however late they went to bed.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 CLOCK = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?m\.?)?\s*$", re.I)
@@ -71,6 +71,35 @@ def merge(before: dict[str, Any] | None, said: dict[str, Any]) -> dict[str, Any]
         raise ValueError(f"that comes to {hours_text(night['hours'])}; check the two times")
     night["hours"] = round(night["hours"], 2)
     return night
+
+
+def middle(times: list[str]) -> str | None:
+    """The usual clock time of several, counted from noon, so that 23:30 and 00:30 come to midnight."""
+    if not times:
+        return None
+    minutes = [(int(t[:2]) * 60 + int(t[3:5]) - 720) % 1440 for t in times]
+    usual = round(sum(minutes) / len(minutes) / 5) * 5 + 720
+    return f"{usual // 60 % 24:02d}:{usual % 60:02d}"
+
+
+def overview(nights: list[dict[str, Any]], today: date, start: date) -> dict[str, Any]:
+    """For the page: last night, every night since `start`, and this week and last week on average."""
+    monday = today - timedelta(days=today.weekday())
+
+    def week(first: date) -> dict[str, Any]:
+        own = [n for n in nights if first.isoformat() <= n["date"] < (first + timedelta(days=7)).isoformat()]
+        felt = [n["feel"] for n in own if n["feel"]]
+        return {
+            "nights": len(own), "hours": round(sum(n["hours"] for n in own) / len(own), 2) if own else None,
+            "feel": round(sum(felt) / len(felt), 1) if felt else None,
+            "asleep": middle([n["asleep"] for n in own if n["asleep"]]), "awake": middle([n["awake"] for n in own if n["awake"]]),
+        }
+
+    shown = [{key: n[key] for key in ("date", "asleep", "awake", "hours", "feel")} for n in nights if n["date"] >= start.isoformat()]
+    return {
+        "last": next((n for n in reversed(shown) if n["date"] == today.isoformat()), None), "nights": shown,
+        "week": week(monday), "last_week": week(monday - timedelta(days=7)),
+    }
 
 
 def hours_text(hours: float) -> str:

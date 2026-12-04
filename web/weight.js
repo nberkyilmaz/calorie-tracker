@@ -237,6 +237,67 @@ function editPhases() {
   $("phases").replaceChildren(form);
 }
 
+// --- sleep --------------------------------------------------------------------------
+
+const hoursText = (hours) => {
+  const minutes = Math.round(hours * 60);
+  return say("{h} h {min} min", { h: Math.floor(minutes / 60), min: String(minutes % 60).padStart(2, "0") });
+};
+
+function nightText(night) {
+  const parts = [hoursText(night.hours)];
+  if (night.asleep && night.awake) parts.push(`${night.asleep}–${night.awake}`);
+  if (night.feel) parts.push(say("felt {n} of 5", { n: night.feel }));
+  return parts.join(" · ");
+}
+
+// Hours a night as columns, once there are a few of them. A night belongs to the day they woke up.
+function drawSleep() {
+  const { nights, week, last_week: before } = data.sleep;
+  $("sleep-card").hidden = nights.length < 3;
+  if (nights.length < 3) return;
+  const usual = week.nights >= 3 ? week : before.nights ? before : week;
+  $("sleep-sub").textContent = usual.asleep && usual.awake
+    ? say("{n} nights, averaging {hours}. Usually from {asleep} to {awake}.", { n: usual.nights, hours: hoursText(usual.hours), asleep: usual.asleep, awake: usual.awake })
+    : say("{n} nights, averaging {hours}.", { n: usual.nights, hours: hoursText(usual.hours) });
+  const container = $("sleep-chart");
+  container.replaceChildren();
+  const from = [nights[0].date, addDays(data.today, -27)].sort()[1];
+  const days = [];
+  for (let d = from; d <= data.today; d = addDays(d, 1)) days.push(d);
+  while (days.length < 7) days.unshift(addDays(days[0], -1));
+  const byDay = new Map(nights.map((night) => [night.date, night]));
+  const width = Math.max(280, container.clientWidth);
+  const height = 180;
+  const m = { left: 30, right: 12, top: 12, bottom: 24 };
+  const top = Math.max(9, ...nights.map((night) => night.hours));
+  const band = (width - m.left - m.right) / days.length;
+  const barW = Math.min(24, Math.max(3, band - 2));
+  const y = (v) => m.top + (1 - v / top) * (height - m.top - m.bottom);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": say("Hours of sleep a night") }, container);
+  for (const tick of [0, 4, 8]) {
+    svg("line", { x1: m.left, x2: width - m.right, y1: y(tick), y2: y(tick), class: tick ? "grid-line" : "base-line" }, root);
+    text(root, m.left - 6, y(tick) + 4, `${tick} ${say("h")}`, "axis-label", "end");
+  }
+  const tip = tooltip(container);
+  days.forEach((d, i) => {
+    const fromEnd = days.length - 1 - i;
+    if (i % 7 === 0 ? fromEnd === 0 || fromEnd > 2 : fromEnd === 0) text(root, m.left + band * (i + 0.5), height - 6, dayLabel(d, { month: "short", day: "numeric" }), "axis-label", "middle");
+    const night = byDay.get(d);
+    if (!night) return;
+    const cx = m.left + band * (i + 0.5);
+    const bar = svg("path", { d: columnPath(cx - barW / 2, y(night.hours), barW, y(0) - y(night.hours)), fill: css("--series-1"), class: "bar" }, root);
+    const hit = svg("rect", { x: m.left + band * i, y: m.top, width: band, height: height - m.top - m.bottom, class: "hit", tabindex: 0, "aria-label": `${dayLabel(d)}: ${nightText(night)}` }, root);
+    const show = () => {
+      bar.classList.add("active");
+      const scale = container.clientWidth / width;
+      tip.show(cx * scale, y(night.hours) * scale, (t) => { tipLine(t, "t-date", dayLabel(d)); tipRow(t, css("--series-1"), hoursText(night.hours), ""); if (night.asleep || night.feel) tipLine(t, "t-note", nightText(night).split(" · ").slice(1).join(" · ")); });
+    };
+    const hide = () => { bar.classList.remove("active"); tip.hide(); };
+    for (const [event, act] of [["pointerenter", show], ["focus", show], ["pointerleave", hide], ["blur", hide]]) hit.addEventListener(event, act);
+  });
+}
+
 // --- the waist ------------------------------------------------------------------------
 
 function drawWaist() {

@@ -1232,7 +1232,7 @@ class Tracker:
         targets = await self.targets()
         await once.warm(self.store, [
             once.entries(start, today), once.days(start, today), once.workouts(today), once.MORNINGS, once.SETS, once.EXERCISES,
-            once.NOTES, once.OLD_NOTES, once.WAIST, once.MEALS, once.CHECKS,
+            once.NOTES, once.OLD_NOTES, once.WAIST, once.NIGHTS, once.MEALS, once.CHECKS,
         ])
         totals = await self.totals_between(start, today)
         entries = await self.entries_between(start, today)
@@ -1273,6 +1273,7 @@ class Tracker:
                 for d, t in sorted(totals.items())
             ],
             "weights": progress.data,
+            "sleep": sleep.overview(await self.store.all(*once.NIGHTS), today, start),
             "waist": await waist.overview(self, outlook["average_lb"]),
             "plan": {
                 "phases": targets.phases, "current": targets.phase(today), "milestone": targets.milestone,

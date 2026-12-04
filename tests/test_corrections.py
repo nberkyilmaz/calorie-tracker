@@ -185,6 +185,15 @@ class SleepTest(Case):
         self.assertEqual(self.rows("SELECT date, hours, feel FROM sleep"), [{"date": TODAY, "hours": 7.5, "feel": 4}])
         self.assertIn("Slept 7 h 30 min (01:00 to 08:30), felt 4 of 5.", self.call("day_summary").text)
 
+    def test_on_the_page(self):
+        for day, asleep, awake in (("2026-02-26", "23:30", "07:00"), ("2026-03-03", "00:30", "08:00"), ("2026-03-04", "23:40", "07:10")):
+            self.call("log_sleep", asleep=asleep, awake=awake, date=day)
+        self.call("log_sleep", hours=6, feel=3)
+        shown = asyncio.run(self.tracker.overview())["sleep"]
+        self.assertEqual(shown["last"], {"date": TODAY, "asleep": None, "awake": None, "hours": 6, "feel": 3})
+        self.assertEqual(shown["week"], {"nights": 3, "hours": 7, "feel": 3, "asleep": "00:05", "awake": "07:35"})
+        self.assertEqual((shown["last_week"]["hours"], len(shown["nights"])), (7.5, 4))
+
     def test_past_midnight_and_the_average(self):
         self.call("log_sleep", asleep="23:30", awake="07:00", date="yesterday")
         reply = self.call("log_sleep", asleep="05:00", awake="11:30")
