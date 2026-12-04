@@ -2,6 +2,8 @@
 
 A food, weight and training log you talk to.
 
+**[Try it with a made-up person's log](https://nberkyilmaz.com/calorie-tracker/)**: ten weeks of Sam, who doesn't exist.
+
 Looking calories up and typing them into an app is the part that makes people stop
 tracking. Saying "three dates and 150 grams of the Greek yoghurt" out loud is not. So
 this keeps the talking, in a voice chat on the phone, and gives the chat somewhere
