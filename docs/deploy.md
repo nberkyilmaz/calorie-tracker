@@ -43,10 +43,9 @@ python scripts/smoke.py https://calorie-tracker.<your-subdomain>.workers.dev
 
 ## 3. Connect the voice chat
 
-In Claude on the web: claude.ai/customize/connectors, Add, Add custom connector. Give it a
-name and the URL `https://<your worker>/mcp/<token>`, with "No sign in" for authentication. It is
-listed under Plugins, and it then works in the phone app too, voice mode included (checked
-2026-12-02). Choose "Allow always" the first time each tool asks, so voice doesn't stop for it.
+In the voice chat's settings on the web, under connectors: Add, Add custom connector. Give it a
+name and the URL `https://<your worker>/mcp/<token>`, with "No sign in" for authentication. It
+then works in the phone app too, voice mode included (checked 2026-12-02). Choose "Allow always" the first time each tool asks, so voice doesn't stop for it.
 
 Any other MCP client can use the same URL, or `/mcp` with `Authorization: Bearer <token>`.
 A local client can run `python cli.py stdio` instead.
@@ -78,7 +77,7 @@ python scripts/smoke.py https://calorie-tracker.<your-subdomain>.workers.dev --t
 
 `--unit`, `--language` (`tr`, or leave it out for English) and `--extras` (`gym,sleep,friend`, some of
 them, or `none`; leave it out for all) are what differs between people. They add the connector in
-their own Claude account, where the free plan allows one custom connector, with their own link.
+their own voice chat account, where a free plan may allow only one, with their own link.
 `cli.py backup` also copies the log of everyone with a `data/.token-<n>`. Whoever owns the Cloudflare
 account can read every database in it, so tell them.
 
