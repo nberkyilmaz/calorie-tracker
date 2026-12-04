@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import backup, tools
 from .export import export_markdown
 from .mcp import handle_post
+from .once import Once
 from .service import Tracker
 from .store import Store
 
@@ -70,14 +71,14 @@ async def route(method: str, url: str, header: Header, body: str, store: Store, 
         if not authorized(given_token(url, header), token):
             return _json(404 if path.startswith("/mcp/") else 401, {"error": "not found" if path.startswith("/mcp/") else "a token is needed"})
         if method == "POST":
-            status, out = await handle_post(body, Tracker(store, now))
+            status, out = await handle_post(body, Tracker(Once(store), now))
             return (status, dict(JSON_HEADERS), out) if out is not None else (status, {}, "")
         return 405, {"allow": "POST"}, ""
 
     if path.startswith("/api/"):
         if not authorized(bearer(header("authorization")), token):
             return _json(401, {"error": "a token is needed"})
-        tracker = Tracker(store, now)
+        tracker = Tracker(Once(store), now)
         if path == "/api/overview" and method == "GET":
             return _json(200, await tracker.overview())
         if path == "/api/export" and method == "GET":

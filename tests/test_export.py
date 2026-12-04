@@ -27,7 +27,7 @@ def store_from(text):
 
 def snapshot(store):
     tracker = Tracker(store, lambda: LATER)
-    days = run(tracker.overview(days=10))["days"]
+    days = run(tracker.overview())["days"]
     return {d["date"]: (d["kcal"], d["entries"], d["protein_g"], d["likely_low"], d["likely_high"]) for d in days}
 
 

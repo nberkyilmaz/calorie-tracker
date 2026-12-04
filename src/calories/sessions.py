@@ -30,12 +30,16 @@ _ONLY_DAYS = re.compile(r"gym\W*(?:(?:push|pull|legs?|shoulders?|day|and|itis|ce
 # --- the rows ----------------------------------------------------------------------------
 
 
-async def on(store: Store, day: str) -> tuple[Row | None, list[Row]]:
-    """The day's gym workout, or None, and every set ever logged under the day, removed ones too."""
-    gym, sets = await store.many([
+def queries(day: str) -> list[Statement]:
+    return [
         ("SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY id LIMIT 1", (day,)),
         ("SELECT * FROM lifts WHERE date = ? ORDER BY id", (day,)),
-    ])
+    ]
+
+
+async def on(store: Store, day: str) -> tuple[Row | None, list[Row]]:
+    """The day's gym workout, or None, and every set ever logged under the day, removed ones too."""
+    gym, sets = await store.many(queries(day))
     return (gym[0] if gym else None), sets
 
 

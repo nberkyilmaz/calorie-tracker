@@ -10,6 +10,7 @@ import re
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
+from . import once
 from .lifts import TRAINING_NOTE
 from .reply import Reply, day_name
 
@@ -53,10 +54,7 @@ def start_of(row: Row) -> str:
 
 async def every(t: Tracker) -> list[Row]:
     """All notes, newest first, then the ones of the imported log, which have no date."""
-    events, old = await t.store.many([
-        ("SELECT * FROM events WHERE deleted_at IS NULL ORDER BY date DESC, id DESC", ()),
-        ("SELECT * FROM notes WHERE deleted_at IS NULL AND COALESCE(section, '') NOT IN ('Header') ORDER BY id", ()),
-    ])
+    events, old = await t.store.many([once.NOTES, once.OLD_NOTES])
     out = [{"id": f"n{row['id']}", "date": row["date"], "kind": kind_of(row), "text": shown(row)} for row in events]
     known = {row["text"] for row in events}
     return out + [

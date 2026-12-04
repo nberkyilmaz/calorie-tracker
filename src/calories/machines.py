@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from . import analytics, lifts
+from . import analytics, lifts, once
 from .analytics import LB_PER_KG, Targets
 from .reply import Reply
 
@@ -46,11 +47,9 @@ def known_name(name: str, known: list[str]) -> str:
 
 async def names(t: Tracker) -> list[str]:
     """Every name a lift goes by, the ones with a machine first, then the most used."""
-    set_up, logged = await t.store.many([
-        ("SELECT name FROM exercises ORDER BY name", ()),
-        ("SELECT exercise AS name FROM lifts WHERE deleted_at IS NULL GROUP BY exercise ORDER BY COUNT(*) DESC, exercise", ()),
-    ])
-    return list(dict.fromkeys(row["name"] for row in [*set_up, *logged]))
+    set_up, sets = await t.store.many([once.EXERCISES, once.SETS])
+    used = Counter(row["exercise"] for row in sets)
+    return list(dict.fromkeys([*(row["name"] for row in set_up), *sorted(used, key=lambda name: (-used[name], name))]))
 
 
 def bar(name: str, unit: str) -> float | None:
@@ -127,7 +126,7 @@ async def setup(t: Tracker, exercise: str, changes: Row) -> Reply:
     """What an exercise is done on and what is planned for next time; without changes, what is saved."""
     targets = await t.targets()
     name = known_name(lifts.exercise_name(exercise), await names(t))
-    before = (await t.store.all("SELECT * FROM exercises WHERE name = ?", (name,)) or [None])[0]
+    before = (await t.profiles()).get(name)
     unit = changes.get("unit") or targets.unit
     new = {field: (before or {}).get(field) for field in FIELDS}
     cleared = set(changes.get("clear") or [])

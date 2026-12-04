@@ -10,7 +10,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import analytics, lifts, machines, notes, phases, plan, rotation, sessions, sleep, waist
+from . import analytics, lifts, machines, notes, once, phases, plan, rotation, sessions, sleep, waist
 from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, today, week_start, zone_name
@@ -118,26 +118,14 @@ class Tracker:
         return [food_from_row(row) for row in await self.food_rows()]
 
     async def entries_between(self, start: date, end: date) -> list[dict[str, Any]]:
-        return await self.store.all(
-            "SELECT * FROM entries WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date, position, id",
-            (start.isoformat(), end.isoformat()),
-        )
-
-    def _entries_query(self, start: date, end: date):
-        return (
-            "SELECT * FROM entries WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date, position, id",
-            (start.isoformat(), end.isoformat()),
-        )
+        return await self.store.all(*once.entries(start, end))
 
     async def totals_between(self, start: date, end: date) -> dict[date, DayTotal]:
-        entries, days = await self.store.many([
-            self._entries_query(start, end),
-            ("SELECT * FROM days WHERE date BETWEEN ? AND ?", (start.isoformat(), end.isoformat())),
-        ])
+        entries, days = await self.store.many([once.entries(start, end), once.days(start, end)])
         return analytics.day_totals(entries, days)
 
     async def morning_points(self) -> list[tuple[date, float]]:
-        rows = await self.store.all("SELECT id, date, lb, kind, deleted_at FROM weigh_ins WHERE deleted_at IS NULL")
+        rows = await self.store.all(*once.MORNINGS)
         return analytics.morning_weights(rows)
 
     # --- logging food ---------------------------------------------------------
@@ -359,7 +347,7 @@ class Tracker:
     async def meals(self) -> list[dict[str, Any]]:
         return [
             {"name": row["name"], "items": json.loads(row["items"])}
-            for row in await self.store.all("SELECT name, items FROM meals ORDER BY name")
+            for row in await self.store.all(*once.MEALS)
         ]
 
     async def log_meal(self, name: str, day: str | None = None, time: str | None = None) -> Reply:
@@ -385,8 +373,8 @@ class Tracker:
         when = await self.day(day)
         targets = await self.targets()
         entries, day_rows, workouts, weights, nights, sets, said = await self.store.many([
-            self._entries_query(when, when),
-            ("SELECT * FROM days WHERE date = ?", (when.isoformat(),)),
+            once.entries(when, when),
+            once.days(when, when),
             *(
                 (f"SELECT * FROM {table} WHERE date = ? AND deleted_at IS NULL ORDER BY id", (when.isoformat(),))
                 for table in ("workouts", "weigh_ins", "sleep", "lifts", "events")
@@ -690,7 +678,7 @@ class Tracker:
         )
 
     async def waists(self) -> list[dict[str, Any]]:
-        return await self.store.all("SELECT * FROM waist WHERE deleted_at IS NULL ORDER BY date, id")
+        return await self.store.all(*once.WAIST)
 
     # --- lifts ---------------------------------------------------------------------------
 
@@ -702,7 +690,7 @@ class Tracker:
 
     async def profiles(self) -> dict[str, dict[str, Any]]:
         """What each exercise is done on and what is planned for it, by name."""
-        return {row["name"]: row for row in await self.store.all("SELECT * FROM exercises")}
+        return {row["name"]: row for row in await self.store.all(*once.EXERCISES)}
 
     async def log_lifts(self, items: list[dict[str, Any]], day: str | None = None, again: bool = False) -> Reply:
         """`again`: the same sets really were done twice that day, so they are not a repeat of what is logged."""
@@ -711,14 +699,11 @@ class Tracker:
         names = [lifts.exercise_name(str(item.get("exercise") or "")) for item in items]
         if not items or not all(names):
             return Reply("Each lift needs an exercise, reps and a weight.", error=True)
+        await once.warm(self.store, [once.SETS, once.EXERCISES, *sessions.queries(when.isoformat())])
         known = await machines.names(self)
         names = [machines.known_name(name, known) for name in names]
         profiles = await self.profiles()
-        history = await self.store.all(
-            "SELECT exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL AND exercise IN ("
-            + ", ".join("?" for _ in set(names)) + ")",
-            tuple(set(names)),
-        )
+        history = await self.store.all(*once.SETS)
         top = {name: lifts.best_set(name, [s for row in history if row["exercise"] == name for s in lifts.counted(row)]) for name in names}
         goals = await self.lift_goals()
         new, how = [], {}
@@ -799,11 +784,7 @@ class Tracker:
         if not split:
             return None
         if workouts is None or sets is None:
-            since = ((await self.today() - timedelta(days=60)).isoformat(),)
-            workouts, sets = await self.store.many([
-                ("SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
-                ("SELECT * FROM lifts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
-            ])
+            workouts, sets = await self.store.many([once.workouts(await self.today()), once.SETS])
         done = []
         for workout in (w for w in workouts if lifts.gym_parts(w["summary"])):
             own = [row for row in sets if row["date"] == workout["date"]]
@@ -818,16 +799,13 @@ class Tracker:
     async def gym(self) -> dict[str, Any]:
         """Every lift by part of the body, when each was last trained, the latest sessions, the plan, and the notes about training."""
         today = await self.today()
-        since = ((today - timedelta(days=60)).isoformat(),)
-        sets, workouts, events, exercises = await self.store.many([
-            ("SELECT date, exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ()),
-            ("SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
-            ("SELECT date, text, kind FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
-            ("SELECT * FROM exercises ORDER BY name", ()),
-        ])
+        sets, workouts, events, exercises = await self.store.many([once.SETS, once.workouts(today), once.NOTES, once.EXERCISES])
         targets = await self.targets()
         profiles = {row["name"]: row for row in exercises}
-        training_events = [event for event in events if notes.kind_of(event) == "training"]
+        training_events = [
+            {"date": event["date"], "text": event["text"]} for event in reversed(events)
+            if event["date"] >= once.since(today) and notes.kind_of(event) == "training"
+        ]
         planned = tuple(row["name"] for row in exercises if row["next_lb"] is not None or row["next_reps"])
         gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(training_events), targets.unit, planned)
         for lift in gym["lifts"]:
@@ -989,7 +967,9 @@ class Tracker:
         when = await self.day(day)
         start = week_start(when)
         targets = await self.targets()
-        totals = await self.totals_between(start - timedelta(days=21), start + timedelta(days=6))
+        first, last = start - timedelta(days=21), start + timedelta(days=6)
+        await once.warm(self.store, [once.entries(first, last), once.days(first, last), once.MORNINGS])
+        totals = await self.totals_between(first, last)
         points = await self.morning_points()
         workouts = await self.store.all("SELECT * FROM workouts WHERE date BETWEEN ? AND ? AND deleted_at IS NULL",
                                         (start.isoformat(), (start + timedelta(days=6)).isoformat()))
@@ -1011,8 +991,10 @@ class Tracker:
     async def progress(self) -> Reply:
         today = await self.today()
         targets = await self.targets()
+        first = today - timedelta(days=once.WINDOW - 1)
+        await once.warm(self.store, [once.entries(first, today), once.days(first, today), once.MORNINGS])
         points = await self.morning_points()
-        totals = await self.totals_between(today - timedelta(days=60), today - timedelta(days=1))
+        totals = await self.totals_between(first, today)
         trend = analytics.ema_trend(points)
         rolling = analytics.rolling_average(points)
         slope = analytics.slope_lb_per_week(points, today)
@@ -1152,7 +1134,7 @@ class Tracker:
         return Reply(" ".join(said), {**changes, **{CLEARABLE[name]: None for name in gone}})
 
     async def about(self) -> Reply:
-        rules = await self.store.all("SELECT text FROM rules ORDER BY id")
+        rules = await self.store.all(*once.RULES)
         profile = await self.store.all("SELECT key, value FROM profile ORDER BY id")
         targets = await self.targets()
         lines = [f"Target {targets.kcal:,} kcal a day." if targets.chosen else "No daily target yet."]
@@ -1178,7 +1160,7 @@ class Tracker:
 
     async def instructions(self) -> str:
         targets = await self.targets()
-        rules = await self.store.all("SELECT text FROM rules ORDER BY id")
+        rules = await self.store.all(*once.RULES)
         gym, nights = "gym" in targets.extras, "sleep" in targets.extras
         text = (
             f"This connector is the owner's food{', weight and training' if gym else ' and weight'} log. It is used mostly "
@@ -1244,16 +1226,25 @@ class Tracker:
 
     # --- the dashboard ----------------------------------------------------------------------
 
-    async def overview(self, days: int = 60) -> dict[str, Any]:
+    async def overview(self) -> dict[str, Any]:
         today = await self.today()
-        start = today - timedelta(days=days - 1)
+        start = today - timedelta(days=once.WINDOW - 1)
         targets = await self.targets()
+        await once.warm(self.store, [
+            once.entries(start, today), once.days(start, today), once.workouts(today), once.MORNINGS, once.SETS, once.EXERCISES,
+            once.NOTES, once.OLD_NOTES, once.WAIST, once.MEALS, once.CHECKS,
+        ])
         totals = await self.totals_between(start, today)
         entries = await self.entries_between(start, today)
         points = await self.morning_points()
-        events = await self.store.all("SELECT date, text, kind FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
-        events = [{"date": e["date"], "text": e["text"]} for e in events if notes.kind_of(e) == "body"]  # the others have their own places
-        workouts = await self.store.all("SELECT date, summary, kcal_estimate, started, ended, minutes, timing FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", (start.isoformat(),))
+        events = [
+            {"date": e["date"], "text": e["text"]} for e in reversed(await self.store.all(*once.NOTES))
+            if e["date"] >= start.isoformat() and notes.kind_of(e) == "body"  # the others have their own places
+        ]
+        workouts = [
+            {key: w[key] for key in ("date", "summary", "kcal_estimate", "started", "ended", "minutes", "timing")}
+            for w in await self.store.all(*once.workouts(today))
+        ]
         foods = await self.food_rows()
         names = {f["id"]: f["name"] for f in foods}
         salty_ids = {f["id"] for f in foods if f.get("salty")}
@@ -1261,7 +1252,7 @@ class Tracker:
         for entry in entries:
             if entry.get("food_id") in salty_ids and names[entry["food_id"]] not in salty.setdefault(entry["date"], []):
                 salty[entry["date"]].append(names[entry["food_id"]])
-        checks = await self.store.all("SELECT check_name, level, message, item FROM checks ORDER BY id")
+        checks = await self.store.all(*once.CHECKS)
         week = analytics.week_review(today, today, totals, points, [w for w in workouts], events, targets)
         last_week = analytics.week_review(today - timedelta(days=7), today, totals, points, workouts, events, targets)
         progress = await self.progress()
