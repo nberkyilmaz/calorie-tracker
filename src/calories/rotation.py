@@ -24,7 +24,8 @@ _WORDS = [
     (r"\bupper\b|\bust vucut\b", _ALL - {"legs"}), (r"\bfull[- ]?body\b|\btum vucut\b", _ALL),
 ]
 _WITHOUT = re.compile(r"\((?:no|without)\b[^)]*\)|\b(?:no|without)\s+\w+", re.I)
-CLOSE_ENOUGH = 0.5
+CLOSE_ENOUGH = 0.6
+DUE = 0.2  # what the day that is due gets on top: legs with a couple of raises on "legs + shoulders" day is that day
 LONGEST = 14
 
 
@@ -68,15 +69,20 @@ def trained(said: str, sets: list[Row]) -> set[str]:
 
 
 def step_of(done: set[str], split: list[str], last: int | None) -> int | None:
-    """Which day of the split a session was: the one that fits best, and of equals the one that was due first."""
+    """Which day of the split a session was: the one that fits best, and of equals the one that was due first.
+    What was trained has to belong to the day; not all of the day has to be trained."""
     best, found = 0.0, None
     for ahead in range(1, len(split) + 1):
         step = ((last if last is not None else -1) + ahead) % len(split)
         day = muscles(split[step])
-        fit = len(day & done) / len(day | done) if day | done else 0.0
+        both = len(day & done)
+        fit = 0.65 * both / len(done) + 0.35 * both / len(day) if both else 0.0
+        if fit < CLOSE_ENOUGH:
+            continue
+        fit += DUE if ahead == 1 and last is not None else 0.0
         if fit > best + 1e-9:
             best, found = fit, step
-    return found if best >= CLOSE_ENOUGH else None
+    return found
 
 
 def following(split: list[str], sessions: list[tuple[str, set[str]]], start: int | None = None) -> Row | None:

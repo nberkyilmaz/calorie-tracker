@@ -14,6 +14,7 @@ function weightSummary() {
   const coming = goals.filter((goal) => goal.date).map((goal) => say("{goal} around {day}", { goal: weightText(goal.lb, 0), day: farDay(goal.date) }));
   if (coming.length) parts.push(say("At this rate you reach {goals}.", { goals: coming.join(say(" and ")) }));
   if (maintenance.ready && maintenance.settled) parts.push(say("You burn about {kcal} kcal a day.", { kcal: fmt(Math.round(maintenance.likely / 10) * 10) }));
+  else if (maintenance.ready && maintenance.days >= 28) parts.push(say("You burn {low} to {high} kcal a day, still settling: it needs more morning weigh-ins.", { low: fmt(maintenance.low), high: fmt(maintenance.high) }));
   else if (maintenance.ready) parts.push(say("You burn {low} to {high} kcal a day, still settling: {n} of 28 days of data, without the first week of the cut.", { low: fmt(maintenance.low), high: fmt(maintenance.high), n: maintenance.days }));
   else if (turkish()) parts.push(say("Not enough yet to work out what you burn a day."));
   else parts.push(`Not enough yet to work out what you burn a day: ${maintenance.reason}.`);
@@ -150,7 +151,8 @@ function drawWeight() {
 // A cut to a weight, then holding it, and the date it is all for, from top to bottom.
 function drawPhases() {
   if (writing("phases")) return;
-  const { phases, current, milestone, weeks_away: away, weeks_to_spare: spare, reached } = data.plan;
+  const { phases, milestone, weeks_away: away, weeks_to_spare: spare, reached } = data.plan;
+  const current = phases[data.plan.current];
   const average = data.weights.rolling.length ? data.weights.rolling[data.weights.rolling.length - 1][1] : null;
   const list = el("ol", "timeline");
   const step = (cls, when, title, detail) => {
@@ -168,7 +170,7 @@ function drawPhases() {
     : (phase.goal_lb ? say("Hold {goal}", { goal: weightText(phase.goal_lb, 0) }) : say("Maintenance"));
   const cutGoal = data.weights.goals.find((goal) => current?.kind === "cut" && current.goal_lb && Math.abs(goal.lb - current.goal_lb) < 0.1);
   for (const phase of phases.filter((p) => p.started)) {
-    const now = current && phase.started === current.started;
+    const now = phase === current;
     step(now ? "now" : "done", farDay(phase.started, "short"), name(phase), [eats(phase), now && average ? say("now {weight}", { weight: weightText(average) }) : ""].filter(Boolean).join(" · "));
   }
   for (const phase of phases.filter((p) => !p.started)) {
@@ -202,12 +204,14 @@ function drawPhases() {
 }
 
 function editPhases() {
-  const { phases, current, milestone } = data.plan;
-  const cut = phases.find((p) => p.kind === "cut" && (!p.started || p.started === current?.started));
-  const hold = phases.filter((p) => p.kind === "maintain").pop();
+  const { phases, milestone } = data.plan;
+  const current = phases[data.plan.current];
+  const cut = phases.find((p) => p.kind === "cut" && (!p.started || p === current));
+  const hold = phases.find((p) => p.kind === "maintain" && (!p.started || p === current));
   const number = (value) => { const node = box("input", value ?? "", "number"); node.inputMode = "decimal"; node.step = "any"; return node; };
   const goal = number(cut?.goal_lb ? Math.round(inUnit(cut.goal_lb) * 10) / 10 : "");
-  const cutKcal = number(cut?.kcal ?? dailyTarget());
+  const cutKcal = number(cut?.kcal);
+  if (!cut && dailyTarget()) cutKcal.placeholder = dailyTarget(); // not filled in: nobody asked for a cut yet
   const [kcal, low, high] = [hold?.kcal, hold?.low, hold?.high].map(number);
   const day = box("input", milestone?.said || "", "text");
   day.placeholder = "2027-06-12";
@@ -227,16 +231,16 @@ function editPhases() {
     const changed = (node) => node.value !== node.dataset.was && value(node) !== undefined;
     const calls = [];
     if (changed(goal) || changed(cutKcal)) {
-      calls.push({ kind: "cut", goal_weight: value(goal), unit: unit(), kcal: value(cutKcal), ...(phases.some((p) => p.started) ? {} : { start: data.days.find((d) => d.entries)?.date || "today" }) });
+      calls.push({ kind: "cut", goal_weight: value(goal), unit: unit(), kcal: value(cutKcal), ...(phases.some((p) => p.started) ? {} : { start: "today" }) });
     }
     if (changed(kcal) || changed(low) || changed(high)) calls.push({ kind: "maintain", kcal: value(kcal), kcal_low: value(low), kcal_high: value(high) });
     if (day.value.trim() && (day.value.trim() !== (milestone?.said || "") || name.value.trim() !== (milestone?.name || ""))) {
       calls.push(day.value.trim() === milestone?.said ? { milestone_name: name.value.trim() } : { milestone_date: day.value.trim(), milestone_name: name.value.trim() || undefined });
     } else if (milestone && !day.value.trim()) calls.push({ clear: ["milestone"] });
     if (!calls.length) { form.classList.remove("editing"); drawPhases(); }
-    for (const args of calls) if (!(await runTool("set_phase", args, $("phases-reply")))) return;
+    for (const [i, args] of calls.entries()) if (!(await runTool("set_phase", args, $("phases-reply"), i === calls.length - 1 ? form : null))) return;
   });
-  for (const node of [goal, cutKcal, kcal, low, high]) node.dataset.was = node === cutKcal && !cut ? "" : node.value;
+  for (const node of [goal, cutKcal, kcal, low, high]) node.dataset.was = node.value;
   $("phases").replaceChildren(form);
 }
 

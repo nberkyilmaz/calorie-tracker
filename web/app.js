@@ -47,11 +47,10 @@ function translatePage() {
 const unit = () => (data?.targets.unit === "kg" ? "kg" : "lb");
 const inUnit = (lb) => (unit() === "kg" ? lb / 2.20462 : lb);
 const dailyTarget = () => (data.targets.chosen ? data.targets.kcal : null); // not everyone has one
-// A day of a phase that is over is judged by that phase's target.
+// A day is judged by the target it had.
 function targetOn(day) {
-  const begun = data.targets.phases.filter((phase) => phase.started);
-  const then = begun.filter((phase) => phase.started <= day).pop();
-  return then && then !== begun[begun.length - 1] && then.kcal ? then.kcal : dailyTarget();
+  const then = data.targets.history.filter((target) => target.from <= day).pop();
+  return dailyTarget() && then ? then.kcal : dailyTarget();
 }
 const weightText = (lb, digits = 1) => `${digits ? fmt1(inUnit(lb)) : fmt(inUnit(lb))} ${unit()}`;
 // On the bar: 62.5 kg, but 60 kg and not 60.0.
@@ -708,6 +707,9 @@ function verdictText(verdict) {
   };
   const down = verdict.lost_lb > 0;
   if (verdict.kind === "early") return ["", say("Too early to judge: it takes {need} morning weigh-ins in both weeks, and there are {before} and {now}.", values)];
+  if (verdict.kind === "beginning") return ["", say("Too early to judge: this phase has only just begun.")];
+  if (verdict.kind === "reached") return ["good", say("The average has reached the goal of the cut. Time for maintenance.")];
+  if (verdict.adjust && verdict.followed) return ["", say("The target has changed since that week. Give it two weeks.")];
   if (verdict.so_far && verdict.adjust) return ["look", down ? say("Down {rate} a week so far. See what the whole week says before changing the target.", values) : say("Up {rate} a week so far. See what the whole week says before changing the target.", values)];
   const moved = verdict.lost_lb ? (down ? say("Down {rate} a week.", values) : say("Up {rate} a week.", values)) : say("No change in the average.");
   const [tone, rest] = {
@@ -947,16 +949,17 @@ function replyInTurkish(name, result) {
   return result.error ? say("That didn't work.") : say("Removed.");
 }
 
-async function runTool(name, args, reply = $("log-reply")) {
+// form: the one that was filled in. Its "editing" mark goes once it is saved; another one that is open keeps its text.
+async function runTool(name, args, reply = $("log-reply"), form = null) {
   reply.classList.remove("error");
   reply.textContent = "…";
   try {
     const result = await api("/api/tool", { method: "POST", body: JSON.stringify({ name, arguments: args }) });
     // The server answers to be heard; a form that was saved needs one word.
-    const form = ["fix_entry", "training_plan", "exercise_setup", "set_phase"].includes(name) && !result.error;
-    reply.textContent = form ? say("Saved.") : turkish() ? replyInTurkish(name, result) : result.text;
+    const saved = ["fix_entry", "training_plan", "exercise_setup", "set_phase"].includes(name) && !result.error;
+    reply.textContent = saved ? say("Saved.") : turkish() ? replyInTurkish(name, result) : result.text;
     reply.classList.toggle("error", !!result.error);
-    if (!result.error) writing()?.classList.remove("editing");
+    if (!result.error) form?.classList.remove("editing");
     await load();
     return !result.error;
   } catch (error) {

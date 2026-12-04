@@ -34,7 +34,7 @@ async def training_plan(t: Tracker, plan: str | None = None, split: Any = None, 
         if step is None:
             known = ", ".join(days) or "there is no split yet"
             return Reply(f"Nothing changed: {next_day} isn't a day of the split ({known}).", error=True)
-        changes["split_next"] = json.dumps({"step": step, "at": t.stamp()})
+        changes["split_next"] = json.dumps({"step": step, "at": t.stamp(), "day": (await t.today()).isoformat()})
     dropped = [key for key in dropped if key not in changes]
     if dropped:
         await t.store.batch([("DELETE FROM settings WHERE key = ?", (key,)) for key in dropped])

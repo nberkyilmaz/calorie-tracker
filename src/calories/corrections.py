@@ -103,6 +103,9 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
         workout, sets = await sessions.on(t.store, row["date"])
         if workout:
             statements.append(moving.rewrite(t, workout, [s for s in sessions.kept(sets) if s["id"] != row["id"]], sets, targets.unit))
+    elif letter == "n":
+        said = f"the note: {row['text'].rstrip('.')}"
+        statements.append(_old_wording(t, row))
     elif letter == "m":
         said = f"the waist of {row['cm']:g} cm"
     elif letter == "x":
@@ -110,8 +113,6 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
         if sets := sessions.kept(await _sets_of(t, row)):
             statements += [moving.gone("lifts", t.stamp(), s["id"]) for s in sets]
             said += f", with its {len(sets)} logged set{'s' if len(sets) != 1 else ''}"
-    else:
-        said = f"the note: {row['text'].rstrip('.')}"
     await t.store.batch(statements)
     t._up.clear()
     return Reply(f"Removed {said} ({day}).", {"id": f"{letter}{row['id']}", "date": row["date"]})
@@ -126,6 +127,11 @@ async def _remove_one(t: Tracker, row: dict[str, Any]) -> Reply:
         return await remove(t, f"g{row['id']}")
     gone = sets.pop(row["chosen"] - 1)
     return await _save_set(t, row, {**row, **lifts.as_row(row["exercise"], sets)}, f"without the {lifts.describe_set(row['exercise'], gone['lb'], gone['reps'], (await t.targets()).unit)}")
+
+
+def _old_wording(t: Tracker, row: dict[str, Any]) -> Statement:
+    """The imported log has some notes twice, with a date and without. Both go together."""
+    return "UPDATE notes SET deleted_at = ? WHERE text = ? AND deleted_at IS NULL", (t.stamp(), row["text"])
 
 
 # --- changing something -----------------------------------------------------------------
@@ -218,7 +224,10 @@ async def _fix_note(t: Tracker, row: dict[str, Any], changes: dict[str, Any], wh
     before = notes.kind_of(row)
     kind = changes["about"] if changes.get("about") in notes.KINDS else before
     text = notes.as_kind(str(changes.get("text") or row["text"]), kind)
-    await t.store.run("UPDATE events SET text = ?, kind = ?, date = ? WHERE id = ?", (text, kind, when.isoformat(), row["id"]))
+    await t.store.batch([
+        ("UPDATE events SET text = ?, kind = ?, date = ? WHERE id = ?", (text, kind, when.isoformat(), row["id"])),
+        *([_old_wording(t, row)] if text != row["text"] else []),
+    ])
     said = " ".join(text.split()).rstrip(".")
     said = said if len(said) <= 300 else said[:297].rstrip() + "..."
     return await _changed(t, "n", row, when, said + (f"{'' if said.endswith('...') else '.'} It now shows {notes.KINDS[kind]}" if kind != before else ""))
@@ -270,7 +279,9 @@ async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], whe
     profile = (await t.profiles()).get(name)
     sets = [dict(s) for s in lifts.each(row)]
     if changes.get("set_list"):
-        sets, _ = machines.sets_from({"set_list": changes["set_list"], "unit": changes.get("unit")}, name, unit, profile)
+        # A set without a weight keeps the entry's: "they were 8, 7 and 6 reps".
+        listed = [s if s["weight"] is not None or s["plates_per_side"] is not None else {**s, "weight": row["weight_lb"], "unit": "lb"} for s in changes["set_list"]]
+        sets, _ = machines.sets_from({"set_list": listed, "unit": changes.get("unit")}, name, unit, profile)
     which = int(changes.get("set") or row.get("chosen") or 0)
     if which and not 1 <= which <= len(sets):
         return Reply(f"Not changed: that entry has {len(sets)} set{'s' if len(sets) != 1 else ''}.", error=True)

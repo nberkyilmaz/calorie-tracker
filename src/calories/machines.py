@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from . import analytics, lifts, once
 from .analytics import LB_PER_KG, Targets
+from .clock import today
 from .reply import Reply
 
 if TYPE_CHECKING:
@@ -27,13 +29,23 @@ _BARBELL = {
 _NOT_A_BARBELL = re.compile(r"\b(?:machine|smith|dumbbells?|db|cables?|guided|hack|goblet|kettlebells?|seated|bands?)\b")
 _FILLER = {"machine", "the", "a", "an", "with", "on", "exercise", "and"}
 _WITH_DUMBBELLS_ANYWAY = {"lateral raise", "front raise", "hammer curl", "lunge"}
+CLEARS = {
+    "machine": ("machine", "start_lb", "note"), "start_weight": ("start_lb",), "next": ("next_lb", "next_sets", "next_reps", "next_note"),
+    "next_weight": ("next_lb",), "goal": (),
+}
 FIELDS = ("machine", "start_lb", "note", "next_lb", "next_sets", "next_reps", "next_note")
 
 
-def _words(name: str) -> frozenset[str]:
-    words = {word.rstrip("s") for word in re.findall(r"[a-z]+", lifts.plain(name))} - _FILLER
+def _words(name: str) -> tuple[str, ...]:
+    said = [word.rstrip("s") for word in re.findall(r"[a-z]+", lifts.plain(name))]
     kind = lifts.classify(name)
-    return frozenset(words - {"dumbbell", "db"} if kind and kind.name in _WITH_DUMBBELLS_ANYWAY else words)
+    # "Bench press machine" is not the bench press. "Guided bar machine" is the guided bar.
+    other = _NOT_A_BARBELL.search(lifts.plain(name).replace("machine", " "))
+    filler = _FILLER - {"machine"} if kind and kind.name in _BARBELL and not other else _FILLER
+    if kind and kind.name in _WITH_DUMBBELLS_ANYWAY:
+        filler = filler | {"dumbbell", "db"}
+    words = [word for word in dict.fromkeys(said) if word not in filler]
+    return tuple(words if {"low", "high"} <= set(words) else sorted(words))  # low to high is not high to low
 
 
 def known_name(name: str, known: list[str]) -> str:
@@ -70,7 +82,9 @@ def total(name: str, plates_per_side: Any, unit: str, profile: Row | None) -> tu
     start = (profile or {}).get("start_lb")
     text = f"{side:g} a side"
     if start is None:
-        start = bar(name, unit)
+        # A machine nobody weighed is not a barbell, whatever the lift is usually done with.
+        machine = lifts.plain((profile or {}).get("machine") or "")
+        start = bar(name, unit) if not machine or re.search(r"\bbar(?:bell)?\b", machine) and not _NOT_A_BARBELL.search(machine) else None
         text += f" and a {BAR_KG if unit == 'kg' else BAR_LB:g} {unit} bar" if start else ", only the plates: what the machine itself weighs isn't saved"
     elif start:
         text += f" and {analytics.load_text(start, unit)} for the {profile.get('machine') or 'machine'} itself"
@@ -90,6 +104,23 @@ def sets_from(item: Row, name: str, unit: str, profile: Row | None) -> tuple[lis
         kind = said.get("kind")
         out += [{"lb": lb, "reps": int(said["reps"]), "kind": None if kind == "work" else kind or None} for _ in range(int(said.get("sets") or 1))]
     return out, how
+
+
+def is_done(name: str, planned_lb: float, done: list[Row]) -> bool:
+    """Whether some sets reach the weight that was planned. On a machine that helps, less is more."""
+    if lifts.is_assisted(name):
+        return min(s["lb"] for s in done) <= planned_lb + 0.05
+    return max(s["lb"] for s in done) >= planned_lb - 0.05
+
+
+def planned_since(profile: Row, name: str, day_sets: list[Row], when: date, targets: Targets) -> bool:
+    """Whether the weight for next time was said during this session, or after the day that is being logged:
+    then it is still to come."""
+    said = profile.get("updated_at") or ""
+    if not said:
+        return False
+    day = today(targets.zone, datetime.fromisoformat(said.replace("Z", "+00:00")), targets.day_ends)
+    return day > when or any(row["exercise"] == name and (row.get("created_at") or "") <= said for row in day_sets)
 
 
 def next_text(profile: Row | None, targets: Targets) -> str:
@@ -130,16 +161,15 @@ async def setup(t: Tracker, exercise: str, changes: Row) -> Reply:
     unit = changes.get("unit") or targets.unit
     new = {field: (before or {}).get(field) for field in FIELDS}
     cleared = set(changes.get("clear") or [])
-    if "machine" in cleared:
-        new.update(machine=None, start_lb=None, note=None)
-    if "next" in cleared:
-        new.update(next_lb=None, next_sets=None, next_reps=None, next_note=None)
+    for word, fields in CLEARS.items():
+        if word in cleared:
+            new.update(dict.fromkeys(fields))
     for field in ("machine", "note", "next_note"):
         if changes.get(field) is not None:
             new[field] = " ".join(str(changes[field]).split()) or None
     for field in ("next_sets", "next_reps"):
         if changes.get(field) is not None:
-            new[field] = int(changes[field])
+            new[field] = int(changes[field]) or None
     if changes.get("start_weight") is not None:
         new["start_lb"] = round(analytics.pounds(float(changes["start_weight"]), unit), 2)
     if changes.get("next_weight") is not None:

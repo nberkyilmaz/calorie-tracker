@@ -5,6 +5,7 @@ import json
 import unittest
 
 from calories import lifts, machines, rotation, tools
+from calories.export import export_markdown
 from calories.service import Tracker
 from tests.test_sessions import FRIDAY, THURSDAY, Case
 
@@ -67,6 +68,11 @@ class SetListTest(Case):
         self.call("remove_entry", entry_id="g1.1")
         self.assertEqual((self.entries(), self.gym()), ([], []))
 
+    def test_only_the_reps_of_each_set(self):
+        self.call("log_lifts", items=[{"exercise": "pull-up", "sets": 3, "reps": 8}])
+        self.call("fix_entry", entry_id="last set", set_list=[{"reps": r} for r in (8, 7, 6)])
+        self.assertEqual([(s["lb"], s["reps"]) for s in lifts.each(self.entries()[0])], [(0, 8), (0, 7), (0, 6)])
+
     def test_one_set_of_three_that_were_the_same(self):
         self.lift("squat", 150)
         self.call("fix_entry", entry_id="g1.3", reps=6)
@@ -123,8 +129,22 @@ class MachineTest(Case):
         for said, name in (
             ("smith machine overhead press", known[0]), ("leg curl", known[1]), ("dumbbell lateral raises", known[2]),
             ("overhead press", "overhead press"), ("cable lateral raise", "cable lateral raise"), ("dumbbell bench press", "dumbbell bench press"),
+            ("bench press machine", "bench press machine"), ("machine bench press", "machine bench press"),
         ):
             self.assertEqual(machines.known_name(said, known), name)
+        self.assertEqual(machines.known_name("high to low cable fly", ["low to high cable fly"]), "high to low cable fly")
+        self.assertEqual(machines.known_name("machine bench press", ["bench press", "bench press machine"]), "bench press machine")
+
+    def test_a_machine_is_not_the_barbell(self):
+        self.lift("bench press", 135)
+        reply = self.call("log_lifts", items=[{"exercise": "bench press machine", "reps": 8, "plates_per_side": 45}])
+        self.assertIn("bench press machine 1 x 8 at 90 lb", reply.text)
+        self.assertNotIn("a new best", reply.text)
+        self.call("exercise_setup", exercise="bench press machine", start_weight=20)
+        self.assertIn("at 135 lb (45 a side and a 45 lb bar)", self.call("log_lifts", items=[{"exercise": "bench", "reps": 9, "plates_per_side": 45}]).text)
+        # A machine nobody weighed gets no bar either.
+        self.call("exercise_setup", exercise="squat", machine="smith machine")
+        self.assertIn("squat 1 x 5 at 90 lb (45 a side, only the plates", self.call("log_lifts", items=[{"exercise": "squat", "reps": 5, "plates_per_side": 45}]).text)
 
     def test_the_weight_for_next_time(self):
         self.lift("leg curl", 50)
@@ -134,6 +154,32 @@ class MachineTest(Case):
         self.assertNotIn("planned", self.lift("leg curl", 55).text)
         self.assertIn("the 60 lb that was planned", self.lift("leg curl", 60).text)
         self.assertEqual(self.rows("SELECT next_lb, next_reps FROM exercises"), [{"next_lb": None, "next_reps": None}])
+
+    def test_what_is_planned_after_a_set_is_for_the_next_session(self):
+        self.lift("bench press", 135)
+        self.at(18, 10)
+        self.call("exercise_setup", exercise="bench press", next_weight=135, next_reps=10)
+        self.at(18, 15)
+        self.assertNotIn("planned", self.lift("bench press", 135, sets=1, reps=7).text)
+        self.at(48)
+        self.assertIn("the 135 lb that was planned", self.lift("bench press", 135, reps=10).text)
+
+    def test_less_help_was_planned(self):
+        self.lift("assisted pull-up", 50)
+        self.call("exercise_setup", exercise="assisted pull-up", next_weight=40)
+        self.at(48)
+        self.assertNotIn("planned", self.lift("assisted pull-up", 45).text)
+        self.assertIn("the 40 lb that was planned", self.lift("assisted pull-up", 30).text)
+
+    def test_a_variation_without_sets_shows_its_plan(self):
+        self.lift("incline press", 100)
+        self.call("exercise_setup", exercise="incline dumbbell press", next_weight=50, next_reps=8)
+        self.assertIn("incline dumbbell press: in the plan, no sets yet; next time 50 lb, 8 reps", self.call("lift_progress", day="push").text)
+
+    def test_one_thing_cleared_at_a_time(self):
+        self.call("exercise_setup", exercise="squat", machine="rack", start_weight=45, next_weight=200, next_reps=5)
+        self.call("exercise_setup", exercise="squat", clear=["start_weight", "next_weight"], next_reps=0, machine="rack 2")
+        self.assertEqual(self.rows("SELECT machine, start_lb, next_lb, next_reps FROM exercises"), [{"machine": "rack 2", "start_lb": None, "next_lb": None, "next_reps": None}])
 
     def test_planned_in_plates_and_before_the_first_set(self):
         self.call("exercise_setup", exercise="hip thrust machine", start_weight=15, next_plates_per_side=[45, 45, 25])
@@ -183,6 +229,19 @@ class RotationTest(unittest.TestCase):
         split = ["legs", "push", "legs", "pull"]
         self.assertEqual(rotation.following(split, [("a", {"legs"}), ("b", {"chest", "triceps"}), ("c", {"legs"})])["name"], "pull")
 
+    def test_not_all_of_the_day_has_to_be_trained(self):
+        split = ["push", "pull", "legs", "upper body"]
+        self.assertEqual(rotation.following(split, [("a", {"chest", "triceps"}), ("b", {"back", "biceps"}), ("c", {"legs"}), ("d", {"chest", "back"})])["name"], "push")
+        # Legs with hardly any shoulders, on the day that is for both.
+        self.assertEqual(self.days("chest triceps", "back biceps", "legs")["name"], "chest and back")
+
+    def test_two_of_the_same_kind_stay_apart_for_years(self):
+        split = ["upper A", "lower A", "upper B", "lower B"]
+        trained = [{"chest", "back", "biceps", "triceps"}, {"legs"}]
+        for n in range(200, 208):
+            sessions = [(f"{i:05d}", trained[i % 2]) for i in range(n)]
+            self.assertEqual(rotation.following(split, sessions)["step"], n % 4 + 1)
+
     def test_said_to_be_next(self):
         self.assertEqual(self.days(start=3)["name"], "chest and back")
         self.assertEqual(rotation.find("chest and back", SPLIT), 3)
@@ -219,6 +278,13 @@ class PlanTest(Case):
         self.lift("triceps pushdown", 50)
         self.assertIn("Next is pull", self.call("training_plan").text)
         self.assertTrue(self.call("training_plan", next="yoga").error)
+
+    def test_a_session_remembered_late_doesnt_move_it(self):
+        self.call("training_plan", split=["push", "pull", "legs"])
+        self.call("training_plan", next="legs")
+        self.at(19)
+        self.lift("bench press", 100, date="2026-03-02")
+        self.assertIn("Next is legs", self.call("training_plan").text)
 
     def test_changed_in_place_and_cleared(self):
         self.call("training_plan", split="push, pull, legs", plan="A")
@@ -286,6 +352,18 @@ class NotesTest(Case):
         self.assertEqual(self.call("list_notes", about="old").text, "1 note. [#i1] from the old log, old: Try the new bakery.")
         self.call("remove_entry", entry_id="i1")
         self.assertEqual(self.call("list_notes", about="old").text, "No notes about old.")
+
+    def test_one_that_was_there_twice_goes_twice(self):
+        self.store.connection.executescript(f"""
+            INSERT INTO events (date, text, source) VALUES ('{THURSDAY}', 'Raw onions', 'import'), ('{THURSDAY}', 'Late coffee', 'import');
+            INSERT INTO notes (section, text) VALUES ('Notes and plans', 'Raw onions'), ('Notes and plans', 'Late coffee');
+        """)
+        self.call("remove_entry", entry_id="n5")
+        self.call("fix_entry", entry_id="n6", text="Coffee after six")
+        self.assertEqual([n["text"] for n in self.overview()["notes"] if n["kind"] == "old"], [])
+        text = asyncio.run(export_markdown(Tracker(self.store, lambda: self.now)))
+        self.assertNotIn("Raw onions", text)
+        self.assertNotIn("Late coffee", text)
 
 
 class OfferedTest(unittest.TestCase):

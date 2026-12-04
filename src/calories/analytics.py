@@ -50,6 +50,7 @@ class Targets:
     extras: list[str] = field(default_factory=lambda: list(EXTRAS))
     phases: list[dict] = field(default_factory=list)  # in order: see phases.py
     milestone: dict | None = None
+    history: list[dict] = field(default_factory=list)  # every daily target there was: {"from": day, "kcal": number}
 
     def phase(self, day: date) -> dict | None:
         """The phase a day is in: the last one that had begun."""
@@ -57,10 +58,17 @@ class Targets:
         return begun[-1] if begun else None
 
     def kcal_on(self, day: date) -> int:
-        """The target a day had: a day of the cut is judged by the cut's, also once it is over."""
-        phase = self.phase(day)
-        begun = [phase for phase in self.phases if phase.get("started")]
-        return phase["kcal"] if phase and phase is not begun[-1] and phase.get("kcal") else self.kcal
+        """The target a day had, which a later change doesn't touch."""
+        then = [target["kcal"] for target in self.history if target["from"] <= day.isoformat()]
+        return then[-1] if then else self.kcal
+
+    def changed(self, kcal: int, day: date, instead_of: str | None = None) -> list[dict]:
+        """The history with a new target from a day on. `instead_of`: a day a change is taken back from."""
+        targets = [dict(t) for t in self.history] or ([{"from": "", "kcal": self.kcal}] if self.chosen else [])
+        targets = [t for t in targets if t["from"] < day.isoformat() and (not t["from"] or t["from"] != instead_of)]
+        if not targets or targets[-1]["kcal"] != kcal:
+            targets.append({"from": day.isoformat() if targets else "", "kcal": kcal})
+        return targets
 
     def weight(self, lb: float) -> str:
         return f"{lb / LB_PER_KG:.1f} kg" if self.unit == "kg" else f"{lb:.1f} lb"
@@ -126,6 +134,7 @@ def targets_from(settings: dict[str, str]) -> Targets:
             return empty
 
     targets.limits, targets.phases, targets.milestone = read("weekly_limits", []), read("phases", []), read("milestone", None)
+    targets.history = read("target_history", [])
     return targets
 
 
@@ -190,9 +199,9 @@ def day_totals(entries: Iterable[Row], day_rows: Iterable[Row] = ()) -> dict[dat
 
 def behind_on_protein(day: dict[str, Any], targets: Targets) -> bool:
     """Most of the calories are used, and at this pace the day ends short of protein."""
-    if not targets.chosen or not targets.protein_low or not day.get("kcal"):
-        return False
     target = targets.kcal_on(_day(day["date"]))
+    if not targets.chosen or not targets.protein_low or not day.get("kcal") or target <= 0:
+        return False
     used = day["kcal"] / target
     return used >= 0.75 and (day.get("protein_g") or 0) / min(used, 1.0) < targets.protein_low
 
@@ -355,6 +364,8 @@ class Verdict:
     """What this week's average against last week's means for the target. `kind`:
 
     'early'    too few weigh-ins in one of the two weeks
+    'beginning'  the phase began in this week, or in maintenance in the one before it: there is nothing to compare with yet
+    'reached'  the cut has got where it was going
     'water'    the first full week of a cut: what went is mostly water
     'good'     lost 1 to 2 lb; 'fair' 0.5 to 1. No change.
     'slow'     lost under 0.5 lb, for one week. No change yet.
@@ -372,6 +383,7 @@ class Verdict:
     target_high: int | None = None
     adjust: bool = False
     so_far: bool = False  # the week isn't over: nothing is changed on half of one
+    followed: bool = False  # the target has changed since that week, so what it says has been dealt with
 
 
 def _week_mean(points: list[tuple[date, float]], start: date) -> tuple[float, float, int]:
@@ -393,20 +405,32 @@ def verdict(points: list[tuple[date, float]], start: date, targets: Targets, com
     """None when there is no target to judge, or the goal is reached and no phase says what comes next."""
     if not targets.chosen:
         return None
-    (week, _, n), n_before = _week_mean(points, start), _week_mean(points, start - timedelta(days=7))[2]
-    phase = targets.phase(start + timedelta(days=6))
+    end, before = start + timedelta(days=6), start - timedelta(days=7)
+    (week, _, n), n_before = _week_mean(points, start), _week_mean(points, before)[2]
+    phase = targets.phase(end)
+    began = date.fromisoformat(phase["started"]) if phase else None
     holding = bool(phase) and phase["kind"] == "maintain"
     if n and not phase and targets.goal_kg and week <= targets.goal_kg * LB_PER_KG:
         return None
-    lost, lost_before = _lost(points, start), _lost(points, start - timedelta(days=7))
+    if phase and phase["kind"] == "cut" and phase.get("goal_lb") and n >= MORNINGS and week <= phase["goal_lb"]:
+        return Verdict("reached", mornings=n, mornings_before=n_before)
+    if began and began > (before if holding else start):
+        return Verdict("beginning", mornings=n, mornings_before=n_before)
+    lost = _lost(points, start)
     if lost is None:
         return Verdict("early", mornings=n, mornings_before=n_before)
+    # The week before only counts as another of the same when it was in the same phase, on the same target.
+    same = len({targets.kcal_on(before + timedelta(days=i)) for i in range(14)}) == 1
+    in_phase = began is None or began <= (before - timedelta(days=7) if holding else before)
+    lost_before = _lost(points, before) if same and in_phase else None
+    target = targets.kcal_on(end)
     said = Verdict("good", lost, lost_before, n, n_before, so_far=not complete)
 
     def change(less: bool) -> None:
         by = (-200, -100) if less else (100, 200)
-        said.target_low, said.target_high = (targets.kcal + step for step in by)
+        said.target_low, said.target_high = (target + step for step in by)
         said.adjust = True
+        said.followed = any(later["from"] > end.isoformat() for later in targets.history) or targets.phase(date.max) is not phase
 
     if holding:
         # A pound either way is the scale. Twice the same way is the food.
@@ -414,9 +438,8 @@ def verdict(points: list[tuple[date, float]], start: date, targets: Targets, com
         if said.kind != "steady" and lost_before is not None and abs(lost_before) >= SLOW and (lost_before > 0) == (lost > 0):
             change(less=lost < 0)
         return said
-    began = date.fromisoformat(phase["started"]) if phase else None
     if lost > FAST:
-        if began and start - timedelta(days=7) < began + timedelta(days=FIRST_WEEK):
+        if began and before < began + timedelta(days=FIRST_WEEK):
             said.kind = "water"
         else:
             said.kind = "fast"
@@ -426,7 +449,7 @@ def verdict(points: list[tuple[date, float]], start: date, targets: Targets, com
     elif lost >= SLOW:
         said.kind = "fair"
     elif lost_before is not None and lost_before < SLOW:
-        said.kind = "trim" if targets.kcal - 100 >= LOWEST_TARGET else "low"
+        said.kind = "trim" if target - 100 >= LOWEST_TARGET else "low"
         if said.kind == "trim":
             change(less=True)
             said.target_low = max(said.target_low, LOWEST_TARGET)

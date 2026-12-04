@@ -749,8 +749,7 @@ class Tracker:
                     goal = targets.load(goals[name]).split()[0]
                     text += f"; {targets.whole(gap)} {targets.unit} from {goal}" if gap > 0 else f"; past the {goal} goal"
                 planned = (profiles.get(name) or {}).get("next_lb")
-                since = (profiles.get(name) or {}).get("updated_at") or ""
-                if planned and max(s["lb"] for s in done) >= planned - 0.05 and not lifts.is_assisted(name) and since[:10] <= when.isoformat():
+                if planned and machines.is_done(name, planned, done) and not machines.planned_since(profiles[name], name, before, when, targets):
                     text += f", the {targets.load(planned)} that was planned"
                     statements.append((
                         "UPDATE exercises SET next_lb = NULL, next_sets = NULL, next_reps = NULL, next_note = NULL, updated_at = ? WHERE name = ?",
@@ -778,28 +777,30 @@ class Tracker:
         except ValueError:
             return []
 
-    async def rotation(self, workouts: list[dict[str, Any]] | None = None, sets: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
-        """Which day of the split is next, from the last two months of sessions."""
+    async def rotation(self) -> dict[str, Any] | None:
+        """Which day of the split is next, after every session there was."""
         split = await self.split()
         if not split:
             return None
-        if workouts is None or sets is None:
-            workouts, sets = await self.store.many([once.workouts(await self.today()), once.SETS])
+        workouts, sets = await self.store.many([once.SESSIONS, once.SETS])
+        by_day: dict[str, list[dict[str, Any]]] = {}
+        for row in sets:
+            by_day.setdefault(row["date"], []).append(row)
         done = []
-        for workout in (w for w in workouts if lifts.gym_parts(w["summary"])):
-            own = [row for row in sets if row["date"] == workout["date"]]
+        for workout in workouts:
+            own = by_day.get(workout["date"], [])
             done.append((workout["created_at"], workout["date"], rotation.trained(sessions.said(workout, own), own)))
         current = rotation.following(split, [session[1:] for session in done])
         # What the owner said is next counts until they train.
         if chosen := json.loads((await self.settings()).get("split_next") or "{}"):
-            since = rotation.following(split, [session[1:] for session in done if session[0] > chosen["at"]], chosen["step"])
+            since = rotation.following(split, [session[1:] for session in done if session[0] > chosen["at"] and session[1] >= chosen.get("day", "")], chosen["step"])
             current = {**since, "dates": current["dates"], "last": current["dates"][since["step"] - 1]}
         return current
 
     async def gym(self) -> dict[str, Any]:
         """Every lift by part of the body, when each was last trained, the latest sessions, the plan, and the notes about training."""
         today = await self.today()
-        sets, workouts, events, exercises = await self.store.many([once.SETS, once.workouts(today), once.NOTES, once.EXERCISES])
+        sets, workouts, events, exercises, _ = await self.store.many([once.SETS, once.workouts(today), once.NOTES, once.EXERCISES, once.SESSIONS])
         targets = await self.targets()
         profiles = {row["name"]: row for row in exercises}
         training_events = [
@@ -814,7 +815,7 @@ class Tracker:
             lift["machine_text"], lift["next_text"] = machines.machine_text(profile, targets), machines.next_text(profile, targets)
         latest = [w for w in reversed(workouts) if lifts.gym_parts(w["summary"])][:8]
         training = lifts.training_week(workouts, sets, gym["last"], today, targets.gym_days)
-        if current := await self.rotation(workouts, sets):
+        if current := await self.rotation():
             training["next"] = current
         elif training["next"]:
             training["next"]["groups"] = [training["next"]["day"]]
@@ -998,7 +999,8 @@ class Tracker:
         trend = analytics.ema_trend(points)
         rolling = analytics.rolling_average(points)
         slope = analytics.slope_lb_per_week(points, today)
-        cut = next((phase for phase in targets.phases if phase["kind"] == phases.CUT and phase.get("started")), None)
+        # The cut there is, or was last: each one starts with a week of water.
+        cut = next((phase for phase in reversed(targets.phases) if phase["kind"] == phases.CUT and phase.get("started")), None)
         burn = analytics.maintenance(totals, points, today - timedelta(days=1), date.fromisoformat(cut["started"]) if cut else None)
         outlook = await self.outlook(points)
         parts = []
@@ -1103,9 +1105,12 @@ class Tracker:
         if gym_days is not None:
             changes["gym_days"] = str(max(1, min(7, int(gym_days))))
         if target_kcal is not None:
+            if not phases.LOWEST <= target_kcal <= phases.HIGHEST:
+                return Reply(f"{target_kcal:g} kcal a day doesn't look right; nothing changed. To go without a target, name calories in clear.", error=True)
             changes["target_kcal"] = str(int(target_kcal))
-            targets = await self.targets()
-            if current := targets.phase(await self.today()):
+            targets, day = await self.targets(), await self.today()
+            changes["target_history"] = json.dumps(targets.changed(int(target_kcal), day))
+            if current := targets.phase(day):
                 current["kcal"] = int(target_kcal)  # it is the target of the phase they are in
                 changes["phases"] = json.dumps(targets.phases)
         if protein_low is not None:
@@ -1128,7 +1133,7 @@ class Tracker:
                 await self.store.run("UPDATE profile SET value = REPLACE(value, ?, ?)", (f"{was:g} cm", f"{height_cm:g} cm"))
         if changes:
             await self.save_settings(changes)
-        said = ["Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items() if k != "phases") + "."] if changes else []
+        said = ["Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items() if k not in ("phases", "target_history")) + "."] if changes else []
         if gone:
             said.append(f"Cleared: {', '.join(name.replace('_', ' ') for name in gone)}.")
         return Reply(" ".join(said), {**changes, **{CLEARABLE[name]: None for name in gone}})
@@ -1231,7 +1236,7 @@ class Tracker:
         start = today - timedelta(days=once.WINDOW - 1)
         targets = await self.targets()
         await once.warm(self.store, [
-            once.entries(start, today), once.days(start, today), once.workouts(today), once.MORNINGS, once.SETS, once.EXERCISES,
+            once.entries(start, today), once.days(start, today), once.workouts(today), once.SESSIONS, once.MORNINGS, once.SETS, once.EXERCISES,
             once.NOTES, once.OLD_NOTES, once.WAIST, once.NIGHTS, once.MEALS, once.CHECKS,
         ])
         totals = await self.totals_between(start, today)
@@ -1276,7 +1281,8 @@ class Tracker:
             "sleep": sleep.overview(await self.store.all(*once.NIGHTS), today, start),
             "waist": await waist.overview(self, outlook["average_lb"]),
             "plan": {
-                "phases": targets.phases, "current": targets.phase(today), "milestone": targets.milestone,
+                "phases": targets.phases, "milestone": targets.milestone,
+                "current": next((i for i, phase in enumerate(targets.phases) if phase is targets.phase(today)), None),
                 "weeks_away": phases.weeks_away(targets.milestone, today) if targets.milestone else None,
                 "weeks_to_spare": phases.weeks_to_spare(outlook, targets.milestone) if targets.milestone else None,
                 "reached": bool(outlook["goals"]) and outlook["goals"][0]["reached"],
@@ -1418,10 +1424,8 @@ def maintenance_text(burn: analytics.Maintenance) -> str:
             f"Maintenance from your own data: about {round(burn.likely or 0, -1):,.0f} kcal "
             f"(from the logged numbers {round(burn.logged or 0, -1):,.0f})."
         )
-    return (
-        f"Maintenance from your own data: {burn.low:,} to {burn.high:,} kcal, still settling. It has {burn.days} of "
-        f"{analytics.SETTLED} days, without the first week of the cut."
-    )
+    waits = f"It has {burn.days} of {analytics.SETTLED} days" if burn.days < analytics.SETTLED else "It needs morning weigh-ins over three weeks"
+    return f"Maintenance from your own data: {burn.low:,} to {burn.high:,} kcal, still settling. {waits}, without the first week of the cut."
 
 
 def verdict_text(verdict: analytics.Verdict, targets: Targets) -> str:
@@ -1429,11 +1433,15 @@ def verdict_text(verdict: analytics.Verdict, targets: Targets) -> str:
     kg = targets.unit == "kg"
     wanted, slow, fast = ("0.5 to 0.9 kg", "0.2 kg", "0.9 kg") if kg else ("1 to 2 lb", "0.5 lb", "2 lb")
     rate = f"{targets.weight(abs(verdict.lost_lb))} a week {'down' if verdict.lost_lb > 0 else 'up'}" if verdict.lost_lb else "no change"
+    if verdict.adjust and verdict.followed:
+        return f"That week was {rate}, and the target has changed since: give it two weeks."
     if verdict.so_far and verdict.adjust:
         return f"So far {rate}: {'slow' if verdict.kind == 'trim' else 'fast' if verdict.kind == 'fast' else verdict.kind}, so see what the whole week says before changing the target."
     new = f"{verdict.target_low:,} to {verdict.target_high:,}" if verdict.adjust and verdict.target_low != verdict.target_high else f"{verdict.target_high:,}" if verdict.adjust else ""
     return {
         "early": f"Too early for a verdict: it needs {analytics.MORNINGS} morning weigh-ins in both weeks, and has {verdict.mornings_before} and {verdict.mornings}.",
+        "beginning": "Too early for a verdict: this phase has only just begun.",
+        "reached": "Verdict: the week's average has reached the goal of the cut, so it is time for maintenance.",
         "water": "Verdict: the first week of a cut is mostly water, so no change.",
         "good": f"Verdict: {rate}, right in the {wanted} to aim for, so no change.",
         "fair": f"Verdict: {rate}, a little under {wanted} and fine, so no change.",

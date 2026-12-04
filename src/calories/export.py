@@ -92,7 +92,7 @@ async def export_markdown(tracker: Tracker) -> str:
         ("SELECT key, value FROM meta", ()),
         ("SELECT text FROM rules ORDER BY id", ()),
         ("SELECT key, value FROM profile ORDER BY id", ()),
-        ("SELECT section, text FROM notes ORDER BY id", ()),
+        ("SELECT section, text FROM notes WHERE deleted_at IS NULL ORDER BY id", ()),
         ("SELECT * FROM days ORDER BY date", ()),
         ("SELECT * FROM entries WHERE deleted_at IS NULL ORDER BY date, position, id", ()),
         ("SELECT * FROM weigh_ins WHERE deleted_at IS NULL ORDER BY date, id", ()),

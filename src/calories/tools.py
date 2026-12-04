@@ -367,7 +367,7 @@ TOOLS: list[dict[str, Any]] = [
                 "next_note": {"type": "string"},
                 "goal_weight": {**NUMBER, "description": "The one-rep max they want to reach."},
                 "unit": {"type": "string", "enum": ["lb", "kg"]},
-                "clear": {"type": "array", "items": {"type": "string", "enum": ["machine", "next", "goal"]}},
+                "clear": {"type": "array", "items": {"type": "string", "enum": list(machines.CLEARS)}},
             },
             "required": ["exercise"],
         },
@@ -700,8 +700,8 @@ def _items(a: dict[str, Any]) -> list[dict[str, Any]]:
     return cleaned
 
 
-def _one_set(said: dict[str, Any], name: str, whole: dict[str, Any]) -> dict[str, Any]:
-    """A set's numbers, checked. What it doesn't say is as for the whole exercise."""
+def _one_set(said: dict[str, Any], name: str, whole: dict[str, Any], bare: bool = False) -> dict[str, Any]:
+    """A set's numbers, checked. What it doesn't say is as for the whole exercise. `bare`: it may have no weight at all."""
     weight, reps, sets = _number(said, "weight"), _number(said, "reps"), _number(said, "sets")
     side = said.get("plates_per_side")
     if weight is None and side is None:
@@ -716,7 +716,7 @@ def _one_set(said: dict[str, Any], name: str, whole: dict[str, Any]) -> dict[str
         weight = 0.0
     if reps is None:
         reps = _number(whole, "reps")
-    if weight is None and side is None or reps is None or reps < 1 or (weight or 0) < 0:
+    if weight is None and side is None and not bare or reps is None or reps < 1 or (weight or 0) < 0:
         raise ToolError(f"{name}: reps and weight are needed")
     label = said.get("kind") or whole.get("kind")
     if label not in (None, "", *KINDS):
@@ -724,12 +724,12 @@ def _one_set(said: dict[str, Any], name: str, whole: dict[str, Any]) -> dict[str
     return {"weight": weight, "plates_per_side": side, "reps": int(reps), "sets": max(1, int(sets or 1)), "kind": label or None}
 
 
-def _sets(said: Any, name: str, whole: dict[str, Any]) -> list[dict[str, Any]]:
+def _sets(said: Any, name: str, whole: dict[str, Any], bare: bool = False) -> list[dict[str, Any]]:
     if not said:
         return []
     if not isinstance(said, list) or not all(isinstance(one, dict) for one in said):
         raise ToolError(f"{name}: set_list is a list of sets, each with its reps and weight")
-    return [_one_set(one, name, whole) for one in said]
+    return [_one_set(one, name, whole, bare) for one in said]
 
 
 async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
@@ -779,7 +779,7 @@ FIX_WORDS = ("about", "food", "unit", "kind", "exercise", "asleep", "awake", "te
 async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
     changes = {key: _number(a, key) for key in FIX_NUMBERS}
     changes.update({key: a.get(key) or None for key in FIX_WORDS})
-    changes["set_list"] = _sets(a.get("set_list"), "the entry", {}) or None
+    changes["set_list"] = _sets(a.get("set_list"), "the entry", {}, bare=True) or None
     if a.get("plates_per_side") is not None:
         changes["plates_per_side"] = _one_set({"plates_per_side": a["plates_per_side"], "reps": 1}, "the entry", {})["plates_per_side"]
     return await corrections.fix(t, _required(a, "entry_id"), changes)

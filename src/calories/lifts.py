@@ -510,7 +510,7 @@ def build(
             if exercise.name not in covered:
                 add(exercise.name, status="in words", last_date=workout["date"], estimated_max=None)
     for name in planned:
-        if (exercise := classify(name)) and exercise.name not in covered or not exercise and name not in by_lift:
+        if all(lift["name"] != name for lift in lifts):
             add(name, status="planned", estimated_max=None)
     for note in notes:
         if plan := PLAN.search(note["text"]):

@@ -124,6 +124,11 @@ window.TURKISH = {
     "Şimdilik haftada {rate} az. Hedefi değiştirmeden önce haftanın bitmesini bekle.",
   "Up {rate} a week so far. See what the whole week says before changing the target.":
     "Şimdilik haftada {rate} fazla. Hedefi değiştirmeden önce haftanın bitmesini bekle.",
+  "Too early to judge: this phase has only just begun.": "Karar için erken: bu dönem yeni başladı.",
+  "The average has reached the goal of the cut. Time for maintenance.": "Ortalama hedefe ulaştı. Koruma zamanı.",
+  "The target has changed since that week. Give it two weeks.": "Hedef o haftadan sonra değişti. İki hafta bekle.",
+  "You burn {low} to {high} kcal a day, still settling: it needs more morning weigh-ins.":
+    "Günde {low}–{high} kcal yakıyorsun, henüz netleşiyor: daha çok sabah tartısı gerekiyor.",
   "Down {rate} a week.": "Haftada {rate} az.",
   "Up {rate} a week.": "Haftada {rate} fazla.",
   "No change in the average.": "Ortalama değişmedi.",

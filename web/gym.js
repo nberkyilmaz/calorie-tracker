@@ -118,7 +118,7 @@ function drawPlan() {
       if (wanted.join("\n") !== split.join("\n")) wanted.length ? (args.split = wanted) : args.clear.push("split");
       if (plan.value.trim() !== (words || "")) plan.value.trim() ? (args.plan = plan.value.trim()) : args.clear.push("plan");
       if (following.value && !args.split) args.next = following.value;
-      runTool("training_plan", args, $("plan-reply"));
+      runTool("training_plan", args, $("plan-reply"), form);
     });
     $("plan").replaceChildren(form);
     order.focus();
@@ -232,15 +232,15 @@ function fillLift(node, lift) {
   const reply = el("div", "reply");
   reply.setAttribute("aria-live", "polite");
   row.appendChild(button(say("Save"), "small"));
-  if (on.next_lb != null || on.next_reps) row.appendChild(button(say("Clear next time"), "small", () => runTool("exercise_setup", { exercise: lift.name, clear: ["next"] }, reply)));
+  if (on.next_lb != null || on.next_reps) row.appendChild(button(say("Clear next time"), "small", () => runTool("exercise_setup", { exercise: lift.name, clear: ["next"] }, reply, form)));
   form.append(row, reply);
   form.addEventListener("input", () => form.classList.add("editing"));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const args = { exercise: lift.name, unit: unit() };
-    for (const [key, input] of [["next_weight", weight], ["next_sets", sets], ["next_reps", reps], ["start_weight", empty]]) if (input.value !== "") args[key] = Number(input.value);
-    if (machine.value.trim()) args.machine = machine.value.trim();
-    runTool("exercise_setup", args, reply);
+    // A box that was emptied clears what it had.
+    const args = { exercise: lift.name, unit: unit(), clear: [], next_sets: Number(sets.value || 0), next_reps: Number(reps.value || 0), machine: machine.value.trim() };
+    for (const [key, input] of [["next_weight", weight], ["start_weight", empty]]) input.value === "" ? args.clear.push(key) : (args[key] = Number(input.value));
+    runTool("exercise_setup", args, reply, form);
   });
   node.appendChild(form);
 }

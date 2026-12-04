@@ -85,6 +85,48 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("two weeks in a row, so add 100 to 200 kcal: 2,500 to 2,600", self.said(170, 169, 167.8, **hold))
         self.assertIn("so trim 100 to 200 kcal: 2,200 to 2,300", self.said(170, 171, 172.2, **hold))
 
+    def weeks(self, *averages):
+        return [p for i, lb in enumerate(averages) for p in week_of(MONDAY - timedelta(weeks=len(averages) - 1 - i), lb)]
+
+    def test_advice_that_was_followed_is_not_given_again(self):
+        slow = self.weeks(180, 179.8, 179.5)
+        next_monday = (MONDAY + timedelta(days=7)).isoformat()
+        for now, history in ((1850, [{"from": "", "kcal": 2000}, {"from": next_monday, "kcal": 1850}]), (1600, [{"from": "", "kcal": 2000}, {"from": next_monday, "kcal": 1600}])):
+            targets = Targets(kcal=now, chosen=True, goal_kg=60, history=history)
+            judged = analytics.verdict(slow, MONDAY, targets)
+            self.assertEqual((judged.kind, judged.followed, judged.target_high), ("trim", True, 1900))  # from the 2,000 of that week
+            self.assertIn("the target has changed since: give it two weeks", verdict_text(judged, targets))
+
+    def test_a_new_target_gets_two_weeks_of_its_own(self):
+        history = [{"from": "", "kcal": 2000}, {"from": MONDAY.isoformat(), "kcal": 1850}]
+        targets = Targets(kcal=1850, chosen=True, goal_kg=60, history=history)
+        self.assertEqual(analytics.verdict(self.weeks(180, 179.9, 179.8), MONDAY, targets).kind, "slow")
+
+    def test_the_weeks_before_a_cut_are_not_slow_weeks_of_it(self):
+        cut = {"phases": [{"kind": "cut", "started": MONDAY.isoformat()}]}
+        self.assertEqual(self.judge(180, 180, 179.7, **cut).kind, "slow")
+        cut["phases"][0]["started"] = (MONDAY - timedelta(days=7)).isoformat()
+        self.assertEqual(self.judge(180, 180, 179.7, **cut).kind, "trim")  # both of them now
+
+    def test_a_week_a_phase_began_in_says_nothing(self):
+        for kind in ("cut", "maintain"):
+            phase = {"phases": [{"kind": kind, "started": (MONDAY + timedelta(days=3)).isoformat()}]}
+            self.assertEqual(self.judge(180, 178.5, 178.5, **phase).kind, "beginning")
+
+    def test_the_end_of_a_cut_is_no_drift_of_maintenance(self):
+        # A pound and a half a week, then flat from the day maintenance starts.
+        for days in (0, 3, 6):
+            began = MONDAY - timedelta(days=7) + timedelta(days=days)
+            points = [(MONDAY - timedelta(days=21) + timedelta(days=i), 175 - 1.5 * min(i, 14 + days) / 7) for i in range(35)]
+            targets = Targets(kcal=2400, chosen=True, phases=[{"kind": "cut", "started": "2026-01-01"}, {"kind": "maintain", "started": began.isoformat()}])
+            for week in range(3):
+                judged = analytics.verdict(points, MONDAY + timedelta(weeks=week - 1), targets)
+                self.assertFalse(judged.adjust, (days, week, judged.kind))
+
+    def test_a_goal_that_is_reached(self):
+        cut = {"phases": [{"kind": "cut", "goal_lb": 180, "started": "2026-01-01"}]}
+        self.assertIn("time for maintenance", self.said(180.2, 180, 179.9, **cut))
+
     def test_nothing_to_judge(self):
         points = week_of(MONDAY, 180)
         self.assertIsNone(analytics.verdict(points, MONDAY, Targets()))
@@ -177,6 +219,73 @@ class PhaseTest(Case):
         self.assertIn("averaging 2,200 against 2,000. Over target on 1", self.call("weekly_review").text)
         self.call("set_targets", target_kcal=2450)
         self.assertEqual((self.targets().kcal, self.targets().phases[-1]["kcal"], self.targets().phases[0]["kcal"]), (2450, 2450, 2000))
+
+    def test_the_first_phase_keeps_the_days_before_it(self):
+        self.call("log_food", items=[{"food": "Feast", "kcal": 2200}], date="2026-03-01")
+        self.call("set_phase", kind="maintain", kcal=2400, start="today")
+        self.assertIn("2,200 of 2,000, 200 over", self.call("day_summary", date="2026-03-01").text)
+        self.assertEqual(self.targets().history, [{"from": "", "kcal": 2000}, {"from": "2026-03-05", "kcal": 2400}])
+
+    def test_back_to_a_cut_eats_like_the_last_one(self):
+        self.call("set_phase", kind="cut", goal_weight=165, start="2026-02-01")
+        self.call("set_phase", kind="maintain", kcal=2400, start="2026-02-20")
+        self.assertEqual(self.targets().kcal, 2400)
+        text = self.call("set_phase", kind="cut", goal_weight=160, start="today").text
+        self.assertIn("Now a cut to 160 lb on 2,000 kcal a day, since Mar 5.", text)
+        targets = self.targets()
+        self.assertEqual((targets.kcal, [p["kind"] for p in targets.phases]), (2000, ["cut", "maintain", "cut"]))
+        self.assertEqual([targets.kcal_on(date(2026, *day)) for day in ((2, 10), (2, 25), (3, 5))], [2000, 2400, 2000])
+
+    def test_started_by_mistake_and_taken_back(self):
+        self.call("set_phase", kind="cut", goal_weight=165, start="2026-02-01")
+        self.call("set_phase", kind="maintain", kcal=2400)
+        self.call("set_phase", kind="maintain", start="today")
+        self.assertIn("Now maintenance", self.call("set_phase").text)
+        text = self.call("set_phase", kind="cut", start="today").text
+        self.assertIn("Now a cut to 165 lb on 2,000 kcal a day, since Feb 1. Then maintenance on 2,400", text)
+        self.assertEqual((self.targets().kcal, self.targets().history), (2000, [{"from": "", "kcal": 2000}]))
+
+    def test_two_phases_on_one_day(self):
+        self.call("set_phase", kind="cut", goal_weight=165, start="today")
+        self.assertIn("Now maintenance on 2,400", self.call("set_phase", kind="maintain", kcal=2400, start="today").text)
+
+    def test_saying_it_again_moves_nothing_but_a_date_does(self):
+        self.call("set_phase", kind="maintain", kcal=2400, start="2026-03-01")
+        self.assertIn("the phase they are in, since Mar 1", self.call("set_phase", kind="maintain", start="today").text)
+        self.assertEqual(self.targets().phases[0]["started"], "2026-03-01")
+        self.call("set_phase", kind="maintain", start="2026-02-25")
+        self.assertEqual((self.targets().phases[0]["started"], self.targets().history[-1]), ("2026-02-25", {"from": "2026-02-25", "kcal": 2400}))
+
+    def test_the_calories_stay_in_their_range(self):
+        self.call("set_phase", kind="maintain", kcal_low=2200, kcal_high=2400)
+        self.call("set_phase", kind="maintain", kcal_low=2500, kcal_high=2700)
+        self.assertEqual(self.targets().phases[0]["kcal"], 2600)
+        self.call("set_phase", kind="maintain", kcal=2800)
+        self.assertEqual([self.targets().phases[0][key] for key in ("low", "kcal", "high")], [2700, 2800, 2900])
+
+    def test_a_cut_that_is_only_planned_takes_the_target_there_is(self):
+        self.call("set_phase", kind="cut", goal_weight=165)
+        self.call("set_targets", target_kcal=1850)
+        self.call("set_phase", kind="cut", start="today")
+        self.assertEqual(self.targets().kcal, 1850)
+        self.call("set_phase", clear=["phases"])
+        self.assertTrue(self.call("set_phase", kind="maintain", start="today").error)  # on how much?
+
+    def test_a_target_that_was_misheard(self):
+        self.assertTrue(self.call("set_targets", target_kcal=0).error)
+        self.assertEqual(self.targets().kcal, 2000)
+
+    def test_the_estimate_leaves_out_the_water_of_this_cut(self):
+        self.call("set_phase", kind="cut", start="2025-10-01")
+        self.call("set_phase", kind="maintain", kcal=2400, start="2025-12-01")
+        self.call("set_phase", kind="cut", goal_weight=160, start="2026-02-10")
+        for i in range(23):
+            day = (date(2026, 2, 10) + timedelta(days=i)).isoformat()
+            self.call("log_food", items=[{"food": "Day", "kcal": 2000}], date=day)
+            self.call("log_weight", weight=round(175 + 5 * max(0, 7 - i) / 7 - i / 7, 1), kind="morning", date=day)
+        burn = self.overview()["weights"]["maintenance"]
+        self.assertEqual(burn["since"], "2026-02-17")
+        self.assertLess(abs(burn["likely"] - 2500), 120)
 
     def test_it_can_be_edited(self):
         self.call("set_phase", kind="maintain", kcal=2250)

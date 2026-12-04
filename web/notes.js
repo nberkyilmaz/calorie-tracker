@@ -66,7 +66,7 @@ function noteForm(note) {
     event.preventDefault();
     const args = { entry_id: note.id, text: words.value.trim() };
     if (note.date) Object.assign(args, { about: kind.value, date: day.value || note.date });
-    if (args.text) runTool("fix_entry", args, $("notes-reply"));
+    if (args.text) runTool("fix_entry", args, $("notes-reply"), form);
   });
   return form;
 }

@@ -70,6 +70,9 @@ def workouts(today: date) -> Statement:
     return "SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", (since(today),)
 
 
+SESSIONS: Statement = (
+    "SELECT * FROM workouts WHERE deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY date, id", ()
+)  # all of them: two months of a split with two leg days don't say which of the two is next
 MORNINGS: Statement = ("SELECT id, date, lb, kind, deleted_at FROM weigh_ins WHERE deleted_at IS NULL", ())
 SETS: Statement = ("SELECT id, date, exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ())
 EXERCISES: Statement = ("SELECT * FROM exercises ORDER BY name", ())

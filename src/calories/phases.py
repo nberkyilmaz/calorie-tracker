@@ -58,6 +58,70 @@ def phase_text(phase: Phase, targets: Targets) -> str:
     return text
 
 
+def _named(phases: list[Phase], running: Phase | None, kind: str, begins: date | None, today: date) -> tuple[Phase, date | None, str | None]:
+    """The phase that is meant, in its place in the list: (the phase, the day its target starts from, the day a target is taken
+    back from). One that is planned comes first when something starts, the one they are in when something changes."""
+    planned = next((p for p in phases if p["kind"] == kind and not p.get("started")), None)
+    same = running if running and running["kind"] == kind else None
+    if not begins:
+        if phase := same or planned:
+            return phase, None, None
+        phases.append(_new(phases, kind))
+        return phases[-1], None, None
+    day = begins.isoformat()
+    at = next((i for i, p in enumerate(phases) if p is running), None)
+    before = phases[at - 1] if at else None
+    if running and running["started"] == day and before and before["kind"] == kind:
+        # They take back what they started that day: the phase before goes on, and the other is planned again.
+        running["started"] = None
+        phases.append(phases.pop(at))
+        return before, begins, day
+    if same and not planned:
+        was = same["started"]
+        if date.fromisoformat(was) == begins or begins == today:
+            return same, None, None
+        same["started"] = day
+        phases.remove(same)
+        _put(phases, same)
+        return same, begins, was
+    phase = planned or _new(phases, kind)
+    if planned:
+        phases.remove(planned)
+    phase["started"] = day
+    _put(phases, phase)
+    return phase, begins, None
+
+
+def _new(phases: list[Phase], kind: str) -> Phase:
+    """A new phase eats what the last one of its kind did, unless something else is said."""
+    last = next((p for p in reversed(phases) if p["kind"] == kind), {})
+    return {"kind": kind, "goal_lb": None, "kcal": last.get("kcal"), "low": last.get("low"), "high": last.get("high"), "started": None}
+
+
+def _put(phases: list[Phase], phase: Phase) -> None:
+    """In order of their start, the planned ones last, and of two that start on a day the one said last."""
+    at = sum(1 for p in phases if p.get("started") and p["started"] <= phase["started"])
+    phases.insert(at, phase)
+
+
+def _set_kcal(phase: Phase, numbers: dict[str, float | None]) -> None:
+    """The daily calories and the range around them, kept to each other."""
+    was = phase.get("kcal")
+    for key, value in numbers.items():
+        if value is not None:
+            phase[key] = int(value)
+    low, high = phase.get("low"), phase.get("high")
+    if low and high and low > high:
+        phase["low"], phase["high"] = low, high = high, low
+    if not (low and high):
+        return
+    if numbers["kcal"] is None and not (phase.get("kcal") and low <= phase["kcal"] <= high):
+        phase["kcal"] = int(round((low + high) / 2, -1))
+    elif numbers["kcal"] is not None and numbers["low"] is None and numbers["high"] is None and not low <= phase["kcal"] <= high:
+        moved = phase["kcal"] - was if was else 0
+        phase["low"], phase["high"] = (low + moved, high + moved) if moved else (None, None)
+
+
 async def set_phase(t: Tracker, kind: str | None = None, start: str | None = None, goal_weight: float | None = None,
                     unit: str | None = None, kcal: float | None = None, kcal_low: float | None = None, kcal_high: float | None = None,
                     milestone_date: str | None = None, milestone_name: str | None = None, clear: list[str] | None = None) -> Reply:
@@ -78,21 +142,8 @@ async def set_phase(t: Tracker, kind: str | None = None, start: str | None = Non
         gone.append("phases")
     if "milestone" in (clear or []):
         gone.append("milestone")
-    if kind in (CUT, MAINTAIN):
-        current = targets.phase(today)
-        phase = next((p for p in reversed(phases) if p["kind"] == kind and (p is phases[-1] or not p.get("started") or p.get("started") == (current or {}).get("started"))), None)
-        if phase is None:
-            phase = {"kind": kind, "goal_lb": None, "kcal": None, "low": None, "high": None, "started": None}
-            phases.append(phase)
-            if kind == CUT and not any(p.get("started") for p in phases) and targets.chosen and kcal is None:
-                phase["kcal"] = targets.kcal
-        if goal_weight is not None:
-            phase["goal_lb"] = round(pounds(goal_weight, unit or targets.unit), 1)
-        for key, value in numbers.items():
-            if value is not None:
-                phase[key] = int(value)
-        if phase.get("kcal") is None and phase.get("low") and phase.get("high"):
-            phase["kcal"] = int(round((phase["low"] + phase["high"]) / 2, -1))
+    if given:
+        begins = None
         if start:
             try:
                 begins = await t.day(start, exact=True)
@@ -100,12 +151,23 @@ async def set_phase(t: Tracker, kind: str | None = None, start: str | None = Non
                 return Reply(f"Nothing changed: {start} isn't a day; give it as YYYY-MM-DD or 'today'.", error=True)
             if begins > today:
                 return Reply("Nothing changed: a phase starts on the day itself, so say so then.", error=True)
-            phase["started"] = begins.isoformat()
-            phases.sort(key=lambda p: p.get("started") or "9999")
+        at = next((i for i, phase in enumerate(targets.phases) if phase is targets.phase(today)), None)
+        running = phases[at] if at is not None and phases else None
+        phase, from_day, instead_of = _named(phases, running, kind, begins, today)
+        if goal_weight is not None:
+            phase["goal_lb"] = round(pounds(goal_weight, unit or targets.unit), 1)
+        _set_kcal(phase, numbers)
+        if begins and phase.get("kcal") is None and kind == CUT and targets.chosen and not (running and running["kind"] == MAINTAIN):
+            phase["kcal"] = targets.kcal
+        if begins and phase.get("kcal") is None:
+            return Reply("Nothing changed: say how many calories a day it starts with.", error=True)
+        if begins and running is phase and from_day is None and goal_weight is None and not any(numbers.values()):
+            return Reply(f"That is the phase they are in, since {short_day(phase['started'])}. To change the day it began, give the date.", error=True)
         changes["phases"] = json.dumps(phases)
-        running = next((p for p in reversed(phases) if p.get("started") and p["started"] <= today.isoformat()), None)
-        if running is phase and phase.get("kcal") and (start or kcal is not None):
+        now = [p for p in phases if p.get("started") and p["started"] <= today.isoformat()]
+        if now and now[-1] is phase and phase.get("kcal") and (from_day or phase["kcal"] != targets.kcal):
             changes["target_kcal"] = str(phase["kcal"])
+            changes["target_history"] = json.dumps(targets.changed(phase["kcal"], from_day or today, instead_of))
     if milestone_date:
         try:
             changes["milestone"] = json.dumps({**milestone(str(milestone_date), today), "name": milestone_name or (targets.milestone or {}).get("name")})
