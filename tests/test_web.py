@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import re
+import sys
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -68,6 +69,7 @@ class TurkishTest(unittest.TestCase):
             self.assertIn(f'"/{name}"', APP)
         self.assertEqual({path.name for path in WEB.glob("*.js")}, {*SCRIPTS, "tr.js"})
 
+    @unittest.skipIf(sys.version_info < (3, 12), "3.12 made sum() more exact, so an average can differ in its last decimal")
     def test_the_demo_is_what_the_app_says_now(self):
         """A change to what the page gets has to reach the demo too: python scripts/demo.py"""
         spec = importlib.util.spec_from_file_location("demo", WEB.parent / "scripts" / "demo.py")
