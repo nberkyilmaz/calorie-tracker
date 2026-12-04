@@ -7,28 +7,21 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import analytics, lifts, sessions, sleep
+from . import analytics, lifts, machines, notes, plan, rotation, sessions, sleep
 from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, today, week_start, zone_name
 from .foods import Food, match_food, words
 from .parse import Entry, leading_count, quantities, trailing_count
+from .reply import Reply, day_name, days_ago, short_day
 from .store import Store, one
 from .text import split_top_level
 
 ROUND_TO = 5  # logged calories are rounded up to a multiple of this
 UNDER_LABEL = 0.95  # a spoken number this far under the label gives way to the label
-
-
-@dataclass
-class Reply:
-    text: str
-    data: dict[str, Any] = field(default_factory=dict)
-    error: bool = False
 
 
 def round_up(value: float) -> int:
@@ -41,14 +34,6 @@ def kcal_text(value: float) -> str:
 
 def grams_text(value: float | None) -> str:
     return "?" if value is None else f"{round(value):,}"
-
-
-def day_name(day: date, today: date) -> str:
-    if day == today:
-        return "Today"
-    if day == today - timedelta(days=1):
-        return "Yesterday"
-    return f"{day:%a} {day:%b} {day.day}"
 
 
 def food_from_row(row: dict[str, Any]) -> Food:
@@ -74,6 +59,9 @@ class Tracker:
         self._up: dict[date, bool] = {}  # whether the owner has slept and got up, on days that was asked
 
     # --- basics --------------------------------------------------------------
+
+    def forget_settings(self) -> None:
+        self._settings = None
 
     async def _load(self) -> None:
         """Settings and the food list, fetched together: nearly every tool needs both."""
@@ -391,7 +379,7 @@ class Tracker:
     async def day_summary(self, day: str | None = None, detail: bool = False) -> Reply:
         when = await self.day(day)
         targets = await self.targets()
-        entries, day_rows, workouts, weights, nights, sets, notes = await self.store.many([
+        entries, day_rows, workouts, weights, nights, sets, said = await self.store.many([
             self._entries_query(when, when),
             ("SELECT * FROM days WHERE date = ?", (when.isoformat(),)),
             *(
@@ -422,10 +410,10 @@ class Tracker:
             ) + " (not eaten back).")
         if detail and sets:
             parts.append("Sets: " + "; ".join(
-                number("g", s) + lifts.set_line(s["exercise"], s["sets"], s["reps"], s["weight_lb"], targets.unit) for s in sets
+                number("g", s) + lifts.row_line(s, targets.unit) for s in sets
             ) + ".")
-        if detail and notes:
-            parts.append("Notes: " + "; ".join(number("n", n) + n["text"].rstrip(".") for n in notes) + ".")
+        if detail and said:
+            parts.append("Notes: " + "; ".join(f"{number('n', n)}{notes.start_of(n)}" for n in said) + ".")
         if detail and entries:
             parts.append("Items: " + "; ".join(f"[#{e['id']}] {e['text']}: {e['kcal']}" for e in entries) + ".")
         elif entries:
@@ -653,14 +641,14 @@ class Tracker:
 
     async def log_event(self, text: str, day: str | None = None, about: str | None = None) -> Reply:
         when = await self.day(day)
-        if about == "training" and not lifts.TRAINING_NOTE.match(text):
-            text = f"Training note: {text.strip()}"
+        kind = about if about in notes.KINDS else notes.kind_of({"text": text})
+        text = notes.as_kind(text, kind)
         new_id = await self.store.run(
-            "INSERT INTO events (date, text, section, source) VALUES (?, ?, 'voice', 'voice')", (when.isoformat(), text.strip())
+            "INSERT INTO events (date, text, section, kind, source) VALUES (?, ?, 'voice', ?, 'voice')", (when.isoformat(), text, kind)
         )
-        where = "with the gym lifts" if lifts.TRAINING_NOTE.match(text) else "on the weight chart"
         return Reply(
-            f"Noted for {when:%b} {when.day}: {text.strip().rstrip('.')}. It will show {where}." + await self.filed(when), {"id": new_id}
+            f"Noted for {short_day(when)}: {text.rstrip('.')}. It will show {notes.KINDS[kind]}." + await self.filed(when),
+            {"id": new_id, "kind": kind},
         )
 
     async def log_sleep(self, asleep: str | None = None, awake: str | None = None, hours: float | None = None,
@@ -707,6 +695,10 @@ class Tracker:
         except (ValueError, AttributeError):
             return {}
 
+    async def profiles(self) -> dict[str, dict[str, Any]]:
+        """What each exercise is done on and what is planned for it, by name."""
+        return {row["name"]: row for row in await self.store.all("SELECT * FROM exercises")}
+
     async def log_lifts(self, items: list[dict[str, Any]], day: str | None = None, again: bool = False) -> Reply:
         """`again`: the same sets really were done twice that day, so they are not a repeat of what is logged."""
         when = await self.day(day)
@@ -714,57 +706,67 @@ class Tracker:
         names = [lifts.exercise_name(str(item.get("exercise") or "")) for item in items]
         if not items or not all(names):
             return Reply("Each lift needs an exercise, reps and a weight.", error=True)
+        known = await machines.names(self)
+        names = [machines.known_name(name, known) for name in names]
+        profiles = await self.profiles()
         history = await self.store.all(
-            "SELECT exercise, reps, weight_lb FROM lifts WHERE deleted_at IS NULL AND exercise IN ("
+            "SELECT exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL AND exercise IN ("
             + ", ".join("?" for _ in set(names)) + ")",
             tuple(set(names)),
         )
-        best: dict[str, tuple[float, float]] = {}
-        top: dict[str, tuple[float, int]] = {}
-        for row in history:
-            name, lb, reps = row["exercise"], row["weight_lb"], int(row["reps"])
-            value = lifts.strength(name, lb, reps)
-            if name not in best or value > best[name]:
-                best[name], top[name] = value, (lb, reps)
+        top = {name: lifts.best_set(name, [s for row in history if row["exercise"] == name for s in lifts.counted(row)]) for name in names}
         goals = await self.lift_goals()
-        new = [
-            {
-                "date": when.isoformat(), "exercise": name, "sets": int(item.get("sets") or 1), "reps": int(item["reps"]),
-                "weight_lb": round(analytics.pounds(float(item["weight"]), item.get("unit") or targets.unit), 2), "note": item.get("note"),
-            }
-            for item, name in zip(items, names)
-        ]
+        new, how = [], {}
+        for item, name in zip(items, names):
+            sets, plates = machines.sets_from(item, name, targets.unit, profiles.get(name))
+            row = {"date": when.isoformat(), "exercise": name, **lifts.as_row(name, sets), "note": item.get("note")}
+            new.append(row)
+            if plates:
+                how[id(row)] = plates
         gym, day_sets = await sessions.on(self.store, when.isoformat())
         before = sessions.kept(day_sets)
         repeated = [] if again else sessions.repeated(new, before)
         new = [row for row in new if row not in repeated]
-        known = "; ".join(lifts.set_line(r["exercise"], r["sets"], r["reps"], r["weight_lb"], targets.unit) for r in repeated)
+        twice = "; ".join(lifts.row_line(row, targets.unit) for row in repeated)
         if repeated and not new:
             return Reply(
-                f"Already logged that day, so not saved twice: {known}. If they did it a second time, log it with again true."
+                f"Already logged that day, so not saved twice: {twice}. If they did it a second time, log it with again true."
                 + await self.filed(when), {"date": when.isoformat(), "lifts": [], "repeated": len(repeated)},
             )
         statements, said, lines = [], [], []
         for row in new:
-            name, sets, reps, lb = row["exercise"], row["sets"], row["reps"], row["weight_lb"]
+            name, done = row["exercise"], lifts.counted(row)
             statements.append((
-                "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, note, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
-                (when.isoformat(), name, sets, reps, lb, row["note"]),
+                "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, set_list, note, source) VALUES (?, ?, ?, ?, ?, ?, ?, 'voice')",
+                (when.isoformat(), name, row["sets"], row["reps"], row["weight_lb"], row["set_list"], row["note"]),
             ))
-            line = lifts.set_line(name, sets, reps, lb, targets.unit)
-            lines.append(line)
-            estimate = lifts.set_max(name, lb, reps)
-            text = line + (f", estimated max {targets.whole(estimate)}" if estimate else "")
-            value = lifts.strength(name, lb, reps)
-            if name in best and value > best[name]:
-                was = lifts.set_max(name, *top[name])
-                text += f", a new best (was {targets.whole(was) if was else lifts.describe_set(name, *top[name], targets.unit)})"
-            if name not in best or value > best[name]:
-                best[name], top[name] = value, (lb, reps)
-            if name in goals and (reached := lifts.set_max(name, *top[name])):
-                gap = goals[name] - reached
-                goal = targets.load(goals[name]).split()[0]
-                text += f"; {targets.whole(gap)} {targets.unit} from {goal}" if gap > 0 else f"; past the {goal} goal"
+            text = lifts.row_line(row, targets.unit)
+            lines.append(text)
+            if id(row) in how:
+                text += f" ({how[id(row)]})"
+            if done:
+                best, was = lifts.best_set(name, done), top[name]
+                if estimate := lifts.set_max(name, best["lb"], best["reps"]):
+                    text += f", estimated max {targets.whole(estimate)}"
+                better = not was or lifts.strength(name, best["lb"], best["reps"]) > lifts.strength(name, was["lb"], was["reps"])
+                if was and better:
+                    old = lifts.set_max(name, was["lb"], was["reps"])
+                    text += f", a new best (was {targets.whole(old) if old else lifts.describe_set(name, was['lb'], was['reps'], targets.unit)})"
+                if better:
+                    top[name] = was = best
+                if name in goals and (reached := lifts.set_max(name, was["lb"], was["reps"])):
+                    gap = goals[name] - reached
+                    goal = targets.load(goals[name]).split()[0]
+                    text += f"; {targets.whole(gap)} {targets.unit} from {goal}" if gap > 0 else f"; past the {goal} goal"
+                planned = (profiles.get(name) or {}).get("next_lb")
+                since = (profiles.get(name) or {}).get("updated_at") or ""
+                if planned and max(s["lb"] for s in done) >= planned - 0.05 and not lifts.is_assisted(name) and since[:10] <= when.isoformat():
+                    text += f", the {targets.load(planned)} that was planned"
+                    statements.append((
+                        "UPDATE exercises SET next_lb = NULL, next_sets = NULL, next_reps = NULL, next_note = NULL, updated_at = ? WHERE name = ?",
+                        (self.stamp(), name),
+                    ))
+                    profiles[name] = {**profiles[name], "next_lb": None}
             said.append(text)
         workout = gym or {"date": when.isoformat(), "summary": "Gym", "said": ""}
         if when == await self.today():
@@ -774,31 +776,74 @@ class Tracker:
         await self.store.batch(statements)
         text = "Logged " + "; ".join(said) + ". " + lifts.sorted_under([row["exercise"] for row in new])
         if repeated:
-            text += f" Already logged that day, so not saved twice: {known}. If they did it a second time, log it with again true."
+            text += f" Already logged that day, so not saved twice: {twice}. If they did it a second time, log it with again true."
         return Reply(text + await self.filed(when), {
             "date": when.isoformat(), "lifts": lines, "session": workout["summary"], "repeated": len(repeated),
         })
 
+    async def split(self) -> list[str]:
+        """The gym days in the order the owner trains them, in their own words; empty when there is none."""
+        try:
+            return [str(day) for day in json.loads((await self.settings()).get("split") or "[]")]
+        except ValueError:
+            return []
+
+    async def rotation(self, workouts: list[dict[str, Any]] | None = None, sets: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        """Which day of the split is next, from the last two months of sessions."""
+        split = await self.split()
+        if not split:
+            return None
+        if workouts is None or sets is None:
+            since = ((await self.today() - timedelta(days=60)).isoformat(),)
+            workouts, sets = await self.store.many([
+                ("SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
+                ("SELECT * FROM lifts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
+            ])
+        done = []
+        for workout in (w for w in workouts if lifts.gym_parts(w["summary"])):
+            own = [row for row in sets if row["date"] == workout["date"]]
+            done.append((workout["created_at"], workout["date"], rotation.trained(sessions.said(workout, own), own)))
+        current = rotation.following(split, [session[1:] for session in done])
+        # What the owner said is next counts until they train.
+        if chosen := json.loads((await self.settings()).get("split_next") or "{}"):
+            since = rotation.following(split, [session[1:] for session in done if session[0] > chosen["at"]], chosen["step"])
+            current = {**since, "dates": current["dates"], "last": current["dates"][since["step"] - 1]}
+        return current
+
     async def gym(self) -> dict[str, Any]:
-        """Every lift by part of the body, when each was last trained, the latest sessions, and the notes about training."""
+        """Every lift by part of the body, when each was last trained, the latest sessions, the plan, and the notes about training."""
         today = await self.today()
-        sets, workouts, events = await self.store.many([
-            ("SELECT date, exercise, sets, reps, weight_lb FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ()),
-            ("SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
-             ((today - timedelta(days=60)).isoformat(),)),
-            ("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
-             ((today - timedelta(days=60)).isoformat(),)),
+        since = ((today - timedelta(days=60)).isoformat(),)
+        sets, workouts, events, exercises = await self.store.many([
+            ("SELECT date, exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ()),
+            ("SELECT * FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
+            ("SELECT date, text, kind FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", since),
+            ("SELECT * FROM exercises ORDER BY name", ()),
         ])
         targets = await self.targets()
-        gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events), targets.unit)
+        profiles = {row["name"]: row for row in exercises}
+        training_events = [event for event in events if notes.kind_of(event) == "training"]
+        planned = tuple(row["name"] for row in exercises if row["next_lb"] is not None or row["next_reps"])
+        gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(training_events), targets.unit, planned)
+        for lift in gym["lifts"]:
+            profile = profiles.get(lift["name"])
+            lift["machine"] = {key: profile[key] for key in machines.FIELDS} if profile else None
+            lift["machine_text"], lift["next_text"] = machines.machine_text(profile, targets), machines.next_text(profile, targets)
         latest = [w for w in reversed(workouts) if lifts.gym_parts(w["summary"])][:8]
+        training = lifts.training_week(workouts, sets, gym["last"], today, targets.gym_days)
+        if current := await self.rotation(workouts, sets):
+            training["next"] = current
+        elif training["next"]:
+            training["next"]["groups"] = [training["next"]["day"]]
+        settings = await self.settings()
         return {
             **gym,
-            "training": lifts.training_week(workouts, sets, gym["last"], today, targets.gym_days),
+            "training": training,
+            "plan": {"text": settings.get("training_plan"), "split": await self.split()},
             "sessions": [
                 {
                     **{key: w[key] for key in ("id", "date", "summary", "started", "ended", "minutes", "timing")},
-                    "sets": [{k: s[k] for k in ("exercise", "sets", "reps", "weight_lb")} for s in sets if s["date"] == w["date"]],
+                    "sets": [{"exercise": s["exercise"], "runs": lifts.runs(s)} for s in sets if s["date"] == w["date"]],
                 }
                 for w in latest
             ],
@@ -807,54 +852,57 @@ class Tracker:
     async def lift_progress(self, exercise: str | None = None, day: str | None = None) -> Reply:
         gym = await self.gym()
         targets = await self.targets()
+        today = await self.today()
         found = gym["lifts"]
-        opening = ""
+        training, standing_plan, opening = gym["training"], gym["plan"], ""
         if day == "next" and not exercise:
-            training, this_week = gym["training"], gym["training"]["weeks"][0]
-            if not training["next"]:
+            following = training["next"]
+            if not following:
                 return Reply("No push, pull or leg day logged yet, so start with any of them.", {"training": training})
-            day, last = training["next"]["day"], training["next"]["last"]
-            opening = f"Next up is {day}"
-            if last:
-                ago = (await self.today() - date.fromisoformat(last)).days
-                opening += f", last done {'today' if ago == 0 else 'yesterday' if ago == 1 else f'{ago} days ago'}"
-            else:
-                opening += ", not done yet"
-            opening += f". This week: {this_week['gym_days']} of {training['goal']} gym days. "
+            day = following.get("name") or following["day"]
+            opening = f"Next up is {day}" + (f", day {following['step']} of {following['of']} of the split" if standing_plan["split"] else "")
+            opening += f", last done {days_ago(following['last'], today)}" if following["last"] else ", not done yet"
+            opening += f". This week: {training['weeks'][0]['gym_days']} of {training['goal']} gym days. "
         if exercise:
-            wanted = lifts.exercise_name(exercise)
+            wanted = machines.known_name(lifts.exercise_name(exercise), [x["name"] for x in found])
             kind = lifts.classify(wanted)
             found = [x for x in found if x["name"] == wanted] or [
                 x for x in found if kind and (other := lifts.classify(x["name"])) and other.name == kind.name
             ]
         elif day:
-            found = [x for x in found if x["day"] == day]
+            # 'push' is a group; 'chest and back' and 'arms' are muscles out of several.
+            found = [x for x in found if x["day"] == day] if day in lifts.DAYS else [x for x in found if rotation.trains(day, x["name"])]
+        standing = f" The owner's training plan: {standing_plan['text']}" if standing_plan["text"] and not exercise else ""
         if opening and not found:
-            return Reply(opening + "No exercises logged for it yet.", {"lifts": {}, "training": gym["training"]})
-        if not found or (exercise and not any(x["status"] == "logged" for x in found)):
+            return Reply(opening + "No exercises logged for it yet." + standing, {"lifts": {}, "training": training, "plan": standing_plan})
+        if not found or (exercise and not any(x["status"] in ("logged", "planned") for x in found)):
             known = ", ".join(sorted(x["name"] for x in gym["lifts"] if x["status"] == "logged")) or "none yet"
             asked = f" for {lifts.exercise_name(exercise)}" if exercise else f" for {day} day" if day else ""
             return Reply(f"No sets logged{asked}. Lifts so far: {known}.", {"lifts": {}, "notes": gym["notes"]})
-
-        def short(when: str) -> str:
-            return f"{date.fromisoformat(when):%b} {date.fromisoformat(when).day}"
-
         parts, heading = [], None
         for lift in found:
             if not exercise and lift["day"] != heading:
                 heading = lift["day"]
                 last = gym["last"].get(heading)
-                parts.append(f"{heading.capitalize()}, biggest first" + (f" (last on {short(last)})." if last else "."))
-            if lift["status"] == "planned":
-                parts.append(f"{lift['name']}: in the plan, no sets yet.")
-                continue
-            if lift["status"] == "goal":
-                parts.append(f"{lift['name']}: no sets yet, goal {targets.load(lift['goal']).split()[0]}.")
-                continue
-            if lift["status"] == "in words":
-                parts.append(f"{lift['name']}: done on {short(lift['last_date'])}, not saved as sets.")
-                continue
-            text = f"{lift['name']}: best {lift['best_text']} on {short(lift['best_date'])}"
+                parts.append(f"{heading.capitalize()}, biggest first" + (f" (last on {short_day(last)})." if last else "."))
+            parts.append(f"{lift['name']}: {self._lift_line(lift, targets)}.")
+        if not exercise and gym["notes"]:
+            parts.append(f"The owner's training note from {short_day(gym['notes'][0]['date'])}: {gym['notes'][0]['text']}")
+        return Reply(opening + " ".join(parts) + standing, {
+            "lifts": {x["name"]: x for x in found}, "last": gym["last"], "notes": gym["notes"], "training": training, "plan": standing_plan,
+        })
+
+    @staticmethod
+    def _lift_line(lift: dict[str, Any], targets: Targets) -> str:
+        """One lift as it is said: the best set, how it moved, the goal, the machine, and the weight for next time."""
+        text = {
+            "planned": "in the plan, no sets yet",
+            "goal": f"no sets yet, goal {targets.load(lift['goal']).split()[0]}" if lift["goal"] else "",
+            "in words": f"done on {short_day(lift['last_date'])}, not saved as sets" if lift.get("last_date") else "",
+            "warmed up": "only warm-ups so far",
+        }.get(lift["status"])
+        if text is None:
+            text = f"best {lift['best_text']} on {short_day(lift['best_date'])}"
             if lift["estimated_max"]:
                 text += f", estimated max {targets.whole(lift['estimated_max'])}"
             if lift["change"] is not None:
@@ -864,12 +912,11 @@ class Tracker:
                 gap = lift["goal"] - lift["estimated_max"]
                 goal = targets.load(lift["goal"]).split()[0]
                 text += f"; {targets.whole(gap)} {targets.unit} to the {goal} goal" if gap > 0 else f"; the {goal} goal is reached"
-            parts.append(text + ".")
-        if not exercise and gym["notes"]:
-            parts.append(f"The owner's training note from {short(gym['notes'][0]['date'])}: {gym['notes'][0]['text']}")
-        return Reply(opening + " ".join(parts), {
-            "lifts": {x["name"]: x for x in found}, "last": gym["last"], "notes": gym["notes"], "training": gym["training"],
-        })
+        if lift.get("machine_text"):
+            text += f"; {lift['machine_text']}"
+        if lift.get("next_text"):
+            text += f"; next time {lift['next_text']}"
+        return text
 
     # --- fixing mistakes -----------------------------------------------------------
 
@@ -941,7 +988,7 @@ class Tracker:
                                         (start.isoformat(), (start + timedelta(days=6)).isoformat()))
         events = await self.store.all("SELECT * FROM events WHERE date BETWEEN ? AND ? AND deleted_at IS NULL",
                                       (start.isoformat(), (start + timedelta(days=6)).isoformat()))
-        events = [e for e in events if not lifts.TRAINING_NOTE.match(e["text"])]
+        events = [e for e in events if notes.kind_of(e) == "body"]
         week = analytics.week_review(when, today, totals, points, workouts, events, targets)
         text, data = speak_week(week, targets), week_data(week)
         if nights := await self.nights(start, start + timedelta(days=6)):
@@ -1096,6 +1143,8 @@ class Tracker:
         meals = await self.meals()
         if meals:
             lines.append("Saved meals: " + ", ".join(m["name"] for m in meals) + ".")
+        if "gym" in targets.extras and (standing := await plan.plan_text(self)):
+            lines.append(standing)
         if rules:
             lines.append("Rules: " + " ".join(r["text"] for r in rules))
         if profile:
@@ -1117,7 +1166,9 @@ class Tracker:
             text += (
                 "Exercise is noted with log_workout and never eaten back; gym sets with log_lifts. A day has one gym session: "
                 "the sets and what is said about it go into the same one. When they ask what to "
-                "train, use lift_progress with day 'next', or with the push, pull, leg or shoulder day they name. "
+                "train, use lift_progress with day 'next', or with the day they name. Their standing plan, the split they follow and "
+                "rules such as exercises they don't do, is in training_plan: it is changed there, not noted again. "
+                "The weight for next time and what a machine weighs go in with exercise_setup. "
             )
         if targets.day_ends:
             text += (
@@ -1169,8 +1220,8 @@ class Tracker:
         totals = await self.totals_between(start, today)
         entries = await self.entries_between(start, today)
         points = await self.morning_points()
-        events = await self.store.all("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
-        events = [e for e in events if not lifts.TRAINING_NOTE.match(e["text"])]  # those go with the lifts
+        events = await self.store.all("SELECT date, text, kind FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date", (start.isoformat(),))
+        events = [{"date": e["date"], "text": e["text"]} for e in events if notes.kind_of(e) == "body"]  # the others have their own places
         workouts = await self.store.all("SELECT date, summary, kcal_estimate, started, ended, minutes, timing FROM workouts WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id", (start.isoformat(),))
         foods = await self.food_rows()
         names = {f["id"]: f["name"] for f in foods}
@@ -1200,7 +1251,8 @@ class Tracker:
             "salty_days": [{"date": d, "foods": foods_eaten} for d, foods_eaten in sorted(salty.items())],
             "workouts": workouts,
             "lifts": gym["lifts"],
-            "gym": {"last": gym["last"], "notes": gym["notes"], "sessions": gym["sessions"]},
+            "gym": {"last": gym["last"], "notes": gym["notes"], "sessions": gym["sessions"], "plan": gym["plan"]},
+            "notes": await notes.every(self),
             "training": gym["training"],
             "last_backup": (await self.settings()).get("last_backup"),
             "sources": [{"name": n, "kcal": k, "days": c} for n, k, c in analytics.calorie_sources(entries, names)[:10]],

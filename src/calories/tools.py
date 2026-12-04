@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-from . import corrections, moving
+from . import corrections, machines, moving, notes, plan
 from .analytics import Targets
-from .lifts import classify, is_assisted
+from .lifts import KINDS, classify, is_assisted
 from .service import CLEARABLE, Reply, Tracker
 
 DATE = {"type": "string", "description": "YYYY-MM-DD, 'today' or 'yesterday'. Leave out for today."}
@@ -55,7 +55,38 @@ ENTRY_ID = {
     "type": "string",
     "description": (
         "'last' for the latest food, 'last weigh-in', 'last night', 'last set', 'last workout' or 'last note' for the others, "
-        "or the number from day_summary with detail: '140' for a food, 'w16' for a weigh-in."
+        "or the number from day_summary with detail: '140' for a food, 'w16' for a weigh-in, 'g12' a gym set, 'g12.2' the second set in it."
+    ),
+}
+
+PLATES = {
+    "description": (
+        "What is on one side, for a bar or a machine with plates: a number or a list ([45, 25]), in the owner's unit. The bar "
+        "or the machine is added from what is saved for it, so don't add it yourself. 180 of plates in all is 90 a side."
+    ),
+    "anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "number"}}],
+}
+SET_LIST = {
+    "type": "array",
+    "description": (
+        "Set by set, when they differ: '30, 40 and 50 for 10' is three. Give warm-ups and drop sets their kind: a warm-up never "
+        "counts towards a best."
+    ),
+    "items": {
+        "type": "object",
+        "properties": {
+            "weight": NUMBER, "plates_per_side": PLATES, "reps": {"type": "integer"},
+            "sets": {"type": "integer", "description": "How many of this one, 1 if left out."},
+            "kind": {"type": "string", "enum": list(KINDS)},
+        },
+        "required": ["reps"],
+    },
+}
+ABOUT = {
+    "type": "string", "enum": list(notes.KINDS),
+    "description": (
+        "'body' shows on the weight chart, 'training' with the lifts. 'general' is for anything else, 'app' for something to "
+        "change in this tracker: those two are only in the list of notes."
     ),
 }
 
@@ -238,8 +269,9 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Each exercise is sorted "
             "into push, pull, legs or shoulders by its name, and all of a day's sets go into one gym session, whose name follows "
-            "them. Weight is the total on the bar or machine, in the owner's usual unit "
-            "unless the other one is said; for plates per side, add the bar yourself. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
+            "them. One item per exercise: when its sets differ, or some are warm-ups or drop sets, give them in set_list. Weight is "
+            "the total on the bar or machine, in the owner's usual unit unless the other one is said; when they say what is on each "
+            "side, give plates_per_side instead and the total is worked out. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
             "added); for an assisted machine, say 'assisted' in the name and give the help as the weight. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
         ),
         "inputSchema": {
@@ -255,10 +287,13 @@ TOOLS: list[dict[str, Any]] = [
                             "sets": {"type": "integer"},
                             "reps": {"type": "integer"},
                             "weight": NUMBER,
+                            "plates_per_side": PLATES,
+                            "kind": {"type": "string", "enum": list(KINDS), "description": "Leave out for working sets."},
+                            "set_list": SET_LIST,
                             "unit": {"type": "string", "enum": ["lb", "kg"], "description": "Leave out for the owner's usual unit."},
                             "note": {"type": "string"},
                         },
-                        "required": ["exercise", "reps"],
+                        "required": ["exercise"],
                     },
                 },
                 "date": DATE,
@@ -278,14 +313,82 @@ TOOLS: list[dict[str, Any]] = [
             "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the "
             "owner's goal (such as a 225 lb bench). With day, what to do on push, pull, leg or shoulder day: its exercises "
             "from the biggest compound lift to the smallest, the best numbers for each, and the owner's training note. "
-            "Day 'next' picks the one trained longest ago ('what should I train today?') and says how many gym days "
-            "this week has."
+            "Day 'next' ('what should I train today?') is the next day of their split, or without one the day trained longest ago, "
+            "and says how many gym days this week has. Says the weight planned for next time and the standing plan too."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "exercise": {"type": "string", "description": "One lift, or leave out for all."},
-                "day": {"type": "string", "enum": ["next", "push", "pull", "legs", "shoulders"]},
+                "day": {"type": "string", "enum": ["next", "push", "pull", "legs", "shoulders", "chest", "back", "arms"]},
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "exercise_setup",
+        "title": "Machine and next weight",
+        "description": (
+            "What is saved about one exercise: the machine it is done on, what the bar or machine weighs with no plates on it "
+            "('the smith machine bar is 15 lb'; 0 when it isn't counted, like a leg press sled), the weight planned for next time "
+            "('next time 140 on the bench') and the goal. Only what is given changes; with the exercise alone, says what is saved. "
+            "The planned weight goes away by itself once it is lifted."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "exercise": {"type": "string"},
+                "machine": {"type": "string", "description": "What it is called: 'smith machine', 'the plate-loaded row'."},
+                "start_weight": {**NUMBER, "description": "What it weighs with no plates on it. 0 when that isn't counted."},
+                "note": {"type": "string", "description": "Anything that stays true: seat height, how the stack reads."},
+                "next_weight": {**NUMBER, "description": "Planned for next time, in total."},
+                "next_plates_per_side": PLATES,
+                "next_sets": {"type": "integer"},
+                "next_reps": {"type": "integer"},
+                "next_note": {"type": "string"},
+                "goal_weight": {**NUMBER, "description": "The one-rep max they want to reach."},
+                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "clear": {"type": "array", "items": {"type": "string", "enum": ["machine", "next", "goal"]}},
+            },
+            "required": ["exercise"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "training_plan",
+        "title": "Training plan",
+        "description": (
+            "The owner's one standing plan: the split (the gym days in the order they go) and the rules and aims around it ('no "
+            "jumping', 'grip is the weak spot'). It has no date and is changed in place. Without arguments, reads it and says "
+            "which day is next. Giving plan replaces the whole text, so read it first and give all of it back with the change."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plan": {"type": "string", "description": "The whole text."},
+                "split": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "Every day in order, in their words: ['upper body', 'legs + shoulders', 'push', 'pull'].",
+                },
+                "next": {"type": "string", "description": "To say which day of the split is next, when they swapped or skipped one."},
+                "clear": {"type": "array", "items": {"type": "string", "enum": ["plan", "split"]}},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "list_notes",
+        "title": "All notes",
+        "description": (
+            "Every note there is, newest first, each with its number ([#n5]) for fix_entry and remove_entry: to find one, read "
+            "the list of things to change in this app, or merge and clear old ones. Long notes are cut unless full."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "about": {"type": "string", "enum": [*notes.KINDS, "old"], "description": "Only this kind. 'old' is from the imported log."},
+                "search": {"type": "string", "description": "Words the note has in it."},
+                "full": {"type": "boolean"},
             },
         },
         "annotations": {"readOnlyHint": True},
@@ -296,13 +399,14 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Note something that can move the scale or the appetite, so a jump on the weight chart has "
             "an explanation: started or stopped a supplement, a very salty meal, a late dinner, a cold, travel. With about 'training', a note on the gym instead (a weak point, the plan for "
-            "the next session), shown with the lifts; name the exercises after the word 'Plan'."
+            "the next session), shown with the lifts; name the exercises after the word 'Plan'. Anything else is 'general', and an idea "
+            "for this tracker is 'app'. What stays true from session to session goes in training_plan, not here."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
-                "about": {"type": "string", "enum": ["body", "training"]},
+                "about": ABOUT,
                 "date": DATE,
             },
             "required": ["text"],
@@ -332,10 +436,16 @@ TOOLS: list[dict[str, Any]] = [
                 "fibre_g": NUMBER,
                 "weight": {**NUMBER, "description": "For a weigh-in or a gym set. Grams of food go in grams."},
                 "unit": {"type": "string", "enum": ["lb", "kg"]},
-                "kind": {"type": "string", "enum": ["morning", "daytime", "other"], "description": "For a weigh-in."},
+                "kind": {
+                    "type": "string", "enum": ["morning", "daytime", "other", *KINDS],
+                    "description": "For a weigh-in: morning, daytime or other. For a gym set: work, warm-up or drop.",
+                },
                 "exercise": {"type": "string", "description": "For a gym set."},
                 "sets": {"type": "integer"},
                 "reps": {"type": "integer"},
+                "set": {"type": "integer", "description": "Which set of a gym entry whose sets differ, from 1. The last if left out."},
+                "plates_per_side": PLATES,
+                "set_list": {**SET_LIST, "description": "All the sets of a gym entry, in place of the ones it has."},
                 "asleep": {"type": "string", "description": "For a night: HH:MM, 24-hour."},
                 "awake": {"type": "string", "description": "For a night: HH:MM, 24-hour."},
                 "hours": {**NUMBER, "description": "For a night."},
@@ -344,6 +454,7 @@ TOOLS: list[dict[str, Any]] = [
                 "start": {"type": "string", "description": "For a workout: HH:MM, 24-hour."},
                 "end": {"type": "string", "description": "For a workout: HH:MM, 24-hour."},
                 "minutes": {**NUMBER, "description": "For a workout: how long it took."},
+                "about": {**ABOUT, "description": "For a note: where it shows."},
                 "date": {**DATE, "description": "Only to move it to another day: YYYY-MM-DD, 'today' or 'yesterday'."},
             },
             "required": ["entry_id"],
@@ -469,9 +580,11 @@ TOOLS: list[dict[str, Any]] = [
 
 
 # Tools and fields that belong to a part of the log not everyone keeps.
-EXTRA_TOOLS = {"log_lifts": "gym", "lift_progress": "gym", "log_workout": "gym", "log_sleep": "sleep", "friend_message": "friend"}
+EXTRA_TOOLS = {
+    "exercise_setup": "gym", "training_plan": "gym", "log_lifts": "gym", "lift_progress": "gym", "log_workout": "gym", "log_sleep": "sleep", "friend_message": "friend",
+}
 EXTRA_FIELDS = {
-    "fix_entry": {"gym": ("exercise", "sets", "reps", "start", "end", "minutes"), "sleep": ("asleep", "awake", "hours", "feel")},
+    "fix_entry": {"gym": ("exercise", "sets", "reps", "set", "plates_per_side", "set_list", "start", "end", "minutes"), "sleep": ("asleep", "awake", "hours", "feel")},
     "set_targets": {"gym": ("gym_days",)},
 }
 
@@ -541,6 +654,38 @@ def _items(a: dict[str, Any]) -> list[dict[str, Any]]:
     return cleaned
 
 
+def _one_set(said: dict[str, Any], name: str, whole: dict[str, Any]) -> dict[str, Any]:
+    """A set's numbers, checked. What it doesn't say is as for the whole exercise."""
+    weight, reps, sets = _number(said, "weight"), _number(said, "reps"), _number(said, "sets")
+    side = said.get("plates_per_side")
+    if weight is None and side is None:
+        weight, side = _number(whole, "weight"), whole.get("plates_per_side")
+    if side is not None:
+        side = [_number({"plates_per_side": plate}, "plates_per_side") for plate in (side if isinstance(side, list) else [side])]
+        if None in side or min(side, default=0) < 0:
+            raise ToolError(f"{name}: plates_per_side is what is on one side, such as 45 or [45, 25]")
+        weight = None
+    kind = classify(name)
+    if weight is None and side is None and kind and kind.bodyweight and not is_assisted(name):
+        weight = 0.0
+    if reps is None:
+        reps = _number(whole, "reps")
+    if weight is None and side is None or reps is None or reps < 1 or (weight or 0) < 0:
+        raise ToolError(f"{name}: reps and weight are needed")
+    label = said.get("kind") or whole.get("kind")
+    if label not in (None, "", *KINDS):
+        raise ToolError(f"{name}: kind is {', '.join(KINDS)}")
+    return {"weight": weight, "plates_per_side": side, "reps": int(reps), "sets": max(1, int(sets or 1)), "kind": label or None}
+
+
+def _sets(said: Any, name: str, whole: dict[str, Any]) -> list[dict[str, Any]]:
+    if not said:
+        return []
+    if not isinstance(said, list) or not all(isinstance(one, dict) for one in said):
+        raise ToolError(f"{name}: set_list is a list of sets, each with its reps and weight")
+    return [_one_set(one, name, whole) for one in said]
+
+
 async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
     items = _required(a, "items")
     if not isinstance(items, list):
@@ -549,14 +694,9 @@ async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
     for item in items:
         if not isinstance(item, dict) or not item.get("exercise"):
             raise ToolError("each lift needs an exercise")
-        weight, reps = _number(item, "weight"), _number(item, "reps")
-        kind = classify(str(item["exercise"]))
-        if weight is None and kind and kind.bodyweight and not is_assisted(str(item["exercise"])):
-            weight = 0.0
-        if weight is None or reps is None or reps < 1:
-            raise ToolError(f"{item.get('exercise')}: reps and weight are needed")
-        sets = _number(item, "sets")
-        cleaned.append({**item, "weight": weight, "reps": int(reps), "sets": int(sets) if sets else 1})
+        name = str(item["exercise"])
+        listed = _sets(item.get("set_list"), name, item)
+        cleaned.append({**item, **({"set_list": listed} if listed else {"set_list": None, **_one_set(item, name, {})})})
     return await t.log_lifts(cleaned, a.get("date"), bool(a.get("again")))
 
 
@@ -584,15 +724,35 @@ async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
 
 FIX_NUMBERS = (
     "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g", "weight", "sets", "reps", "hours", "feel",
-    "minutes",
+    "minutes", "set",
 )
-FIX_WORDS = ("food", "unit", "kind", "exercise", "asleep", "awake", "text", "start", "end", "date")
+FIX_LISTS = ("plates_per_side", "set_list")
+FIX_WORDS = ("about", "food", "unit", "kind", "exercise", "asleep", "awake", "text", "start", "end", "date")
 
 
 async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
     changes = {key: _number(a, key) for key in FIX_NUMBERS}
     changes.update({key: a.get(key) or None for key in FIX_WORDS})
+    changes["set_list"] = _sets(a.get("set_list"), "the entry", {}) or None
+    if a.get("plates_per_side") is not None:
+        changes["plates_per_side"] = _one_set({"plates_per_side": a["plates_per_side"], "reps": 1}, "the entry", {})["plates_per_side"]
     return await corrections.fix(t, _required(a, "entry_id"), changes)
+
+
+def _listed(said: Any) -> list[str]:
+    return [said] if isinstance(said, str) else list(said or [])
+
+
+async def _exercise_setup(t: Tracker, a: dict[str, Any]) -> Reply:
+    name = str(_required(a, "exercise"))
+    changes = {key: _number(a, key) for key in ("start_weight", "next_weight", "next_sets", "next_reps", "goal_weight")}
+    changes.update({key: a.get(key) for key in ("machine", "note", "next_note", "unit")})
+    if a.get("next_plates_per_side") is not None:
+        changes["next_plates_per_side"] = _one_set({"plates_per_side": a["next_plates_per_side"], "reps": 1}, name, {})["plates_per_side"]
+    changes = {key: value for key, value in changes.items() if value is not None}
+    if clear := _listed(a.get("clear")):
+        changes["clear"] = clear
+    return await machines.setup(t, name, changes)
 
 
 HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
@@ -616,6 +776,9 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     ),
     "log_lifts": _log_lifts,
     "lift_progress": lambda t, a: t.lift_progress(a.get("exercise"), a.get("day")),
+    "exercise_setup": _exercise_setup,
+    "training_plan": lambda t, a: plan.training_plan(t, a.get("plan"), a.get("split"), a.get("next"), _listed(a.get("clear"))),
+    "list_notes": lambda t, a: notes.list_notes(t, a.get("about"), a.get("search"), bool(a.get("full"))),
     "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date"), a.get("about")),
     "fix_entry": _fix_entry,
     "remove_entry": lambda t, a: corrections.remove(t, _required(a, "entry_id")),
@@ -628,7 +791,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
         int(_number(a, "target_kcal")) if a.get("target_kcal") is not None else None,
         _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
         int(_number(a, "gym_days")) if a.get("gym_days") is not None else None, a.get("unit"),
-        [a["clear"]] if isinstance(a.get("clear"), str) else a.get("clear"),
+        _listed(a.get("clear")),
         _number(a, "height_cm"), int(_number(a, "day_ends")) if a.get("day_ends") not in (None, "") else None,
     ),
     "about_me": lambda t, a: t.about(),

@@ -140,7 +140,7 @@ class TrainingWeekTest(unittest.TestCase):
         self.assertEqual(self.week(tracker)["02"][0], ["Legs", "Delts"])
         gym = run(tracker.gym())
         self.assertEqual(gym["last"]["shoulders"], "2026-03-02")
-        self.assertEqual(gym["training"]["next"], {"day": "push", "last": "2026-02-27"})
+        self.assertEqual(gym["training"]["next"], {"day": "push", "last": "2026-02-27", "groups": ["push"]})
         self.assertIn("Shoulders, biggest first (last on Mar 2). overhead press: best 90 lb x 8", run(tracker.lift_progress(day="shoulders")).text)
 
     def test_next_is_the_one_trained_longest_ago(self):

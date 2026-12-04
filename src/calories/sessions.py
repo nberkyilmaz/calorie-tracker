@@ -23,6 +23,7 @@ _TAKES_IN = {
     "Full": {"push", "pull", "legs", "shoulders"}, "Upper": {"push", "pull", "shoulders"}, "Lower": {"legs"},
     "Arms": {"push", "pull"}, "Back": {"pull"}, "Chest": {"push"},
 }
+_PART_OF = {"chest": "push", "back": "pull"}
 _ONLY_DAYS = re.compile(r"gym\W*(?:(?:push|pull|legs?|shoulders?|day|and|itis|cekis|bacak|omuz|gunu|ve)\W*)+", re.I)
 
 
@@ -76,7 +77,7 @@ def named(said: str | None, sets: list[Row]) -> str:
         covered = lifts.days_named(own)
         for label in lifts.other_names(own):
             covered |= _TAKES_IN.get(label, set())
-        missing = [group for group in groups if group not in covered and group != "arms"]
+        missing = [group for group in groups if _PART_OF.get(group, group) not in covered and group != "arms"]
         if missing and not covered:
             own += f" ({listed(missing)})"
         elif missing and _ONLY_DAYS.fullmatch(lifts.plain(own)):
@@ -109,26 +110,20 @@ def joined(before: str, now: str) -> str:
 def repeated(new: list[Row], before: list[Row]) -> list[Row]:
     """The sets that are logged already. One more set like the last is how people log at the gym, so only a
     line of several sets counts as a repeat, or a whole list of them that is all there already."""
-    def key(row: Row) -> tuple:
-        return row["exercise"], int(row["reps"]), round(float(row["weight_lb"]), 1)
+    def count(rows: list[Row]) -> Counter[tuple]:
+        return Counter((row["exercise"], s["reps"], round(float(s["lb"]), 1), s["kind"]) for row in rows for s in lifts.each(row))
 
-    have: Counter[tuple] = Counter()
-    for row in before:
-        have[key(row)] += int(row["sets"])
-    there = [row for row in new if have[key(row)] >= row["sets"]]
-    return there if len(new) > 1 and len(there) == len(new) else [row for row in there if row["sets"] > 1]
+    have = count(before)
+    there = [row for row in new if count([row]) <= have]
+    return there if len(new) > 1 and len(there) == len(new) else [row for row in there if len(lifts.each(row)) > 1]
 
 
 # --- its details -------------------------------------------------------------------------
 
 
-def _line(row: Row, unit: str) -> str:
-    return lifts.set_line(row["exercise"], int(row["sets"]), int(row["reps"]), row["weight_lb"], unit)
-
-
 def told(details: str | None, known: list[Row]) -> list[str]:
     """The lines the owner told. The others only repeat sets (`known`), in the unit of the day they were written."""
-    written = {_line(row, unit) for row in known for unit in ("lb", "kg")}
+    written = {lifts.row_line(row, unit) for row in known for unit in ("lb", "kg")}
     return [
         line for line in (details or "").split("\n")
         if line.strip() and not (line.startswith("Gym: ") and set(line[len("Gym: "):].split("; ")) <= written)
@@ -140,7 +135,7 @@ def rewritten(workout: Row, sets: list[Row], known: list[Row], unit: str) -> Row
     own = said(workout, known)
     lines = told(workout.get("details"), known)
     if sets:
-        lines.append("Gym: " + "; ".join(_line(row, unit) for row in sets))
+        lines.append("Gym: " + "; ".join(lifts.row_line(row, unit) for row in sets))
     return {**workout, "said": own, "summary": named(own, sets), "details": "\n".join(lines) or None}
 
 

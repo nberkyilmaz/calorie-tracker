@@ -136,16 +136,19 @@ CREATE TABLE IF NOT EXISTS events (
   date TEXT NOT NULL,
   text TEXT NOT NULL,
   section TEXT,
+  kind TEXT, -- 'body' (on the weight chart), 'training', 'general' or 'app'. NULL in older rows: see notes.kind_of
   source TEXT NOT NULL DEFAULT 'voice',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   deleted_at TEXT
 );
 
+-- Notes from an exported log that have no date.
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   section TEXT,
   text TEXT NOT NULL,
-  source TEXT NOT NULL DEFAULT 'import'
+  source TEXT NOT NULL DEFAULT 'import',
+  deleted_at TEXT
 );
 
 -- What the last import's checks found.
@@ -166,7 +169,8 @@ CREATE TABLE IF NOT EXISTS meals (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
--- Sets from the gym, for progress toward the owner's lift goals.
+-- Sets from the gym, for progress toward the owner's lift goals. When the sets of a row differ, `set_list`
+-- has each one as JSON, and sets, reps and weight_lb are its working sets and the best of them.
 CREATE TABLE IF NOT EXISTS lifts (
   id INTEGER PRIMARY KEY,
   date TEXT NOT NULL,
@@ -174,12 +178,26 @@ CREATE TABLE IF NOT EXISTS lifts (
   sets INTEGER NOT NULL DEFAULT 1,
   reps INTEGER NOT NULL,
   weight_lb REAL NOT NULL,
+  set_list TEXT,
   note TEXT,
   source TEXT NOT NULL DEFAULT 'voice',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS lifts_by_exercise ON lifts (exercise, date);
+
+-- What an exercise is done on, and what the owner means to lift next time.
+CREATE TABLE IF NOT EXISTS exercises (
+  name TEXT PRIMARY KEY,
+  machine TEXT,
+  start_lb REAL, -- what it weighs with no plates on it, 0 when that isn't counted
+  note TEXT,
+  next_lb REAL,
+  next_sets INTEGER,
+  next_reps INTEGER,
+  next_note TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
 
 -- Nights. One belongs to the day the owner woke up, however late they went to bed.
 CREATE TABLE IF NOT EXISTS sleep (

@@ -229,7 +229,7 @@ class SleepTest(Case):
 class SchemaTest(unittest.TestCase):
     def test_every_field_of_fix_entry_is_read(self):
         fix = next(t for t in tools.TOOLS if t["name"] == "fix_entry")
-        self.assertEqual(set(fix["inputSchema"]["properties"]), {"entry_id", *tools.FIX_NUMBERS, *tools.FIX_WORDS})
+        self.assertEqual(set(fix["inputSchema"]["properties"]), {"entry_id", *tools.FIX_NUMBERS, *tools.FIX_WORDS, *tools.FIX_LISTS})
         json.dumps(tools.TOOLS)
 
 

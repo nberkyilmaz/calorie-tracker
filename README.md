@@ -20,7 +20,7 @@ left for the day.
 
 ```mermaid
 flowchart LR
-  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(21 tools)" --> worker
+  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(24 tools)" --> worker
   dash["Dashboard (phone or laptop)"] -- "/api, Bearer token" --> worker
   subgraph cf["Cloudflare, free plan"]
     worker["Python Worker<br/>src/worker.py"] --> d1[("D1 (SQLite)")]
@@ -42,12 +42,16 @@ flowchart LR
   weigh-ins and their 7-day average with notes that explain a jump (starting creatine, the
   first gym day, a salty meal), four weeks of calories with the likely range on each bar, the
   weekly review, where the calories went, and the food list. A Gym tab has the training week (what
-  each day was, what is next) and every lift by push, pull, legs and shoulders.
+  each day was, what is next), the split and the standing plan, the sessions, and every lift by push, pull, legs
+  and shoulders. A Notes tab lists every note there is.
 - **Anything said can be corrected by voice** (`corrections.py`): a food, a weigh-in, a night, a gym
   set, a workout or a note, by "last" or by its number in the day's detail.
 - **A day can end at 5 am** (`clock.py`), so a set at 1 am counts for the evening it belongs to, and a day
   has one gym session, whose name and details follow its sets (`sessions.py`). Something under the wrong
   day moves in one go (`moving.py`).
+- **The gym log knows the machines** (`machines.py`): what one weighs empty is kept, so "45 and 10 a side" is the same
+  total every time. An entry holds sets that differ, and a warm-up never counts towards a best. The next day comes from
+  the owner's own split (`rotation.py`), which a skipped or swapped day moves along.
 - **More than one person.** Each has a token and a database of their own, so the token alone says
   whose log it is. A log can be in lb or kg, in English or Turkish, and leave out the gym, sleep or
   the end-of-day message; the model is then offered only the tools that person uses.
@@ -74,7 +78,11 @@ flowchart LR
 | "The message for my friend" | the end-of-day totals in your exact format |
 | "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
 | "Move that gym session to yesterday" | `move_entries`: the session, its sets and its notes; or everything logged after a time |
-| "What should I train today?" | `lift_progress`: the day trained longest ago, and how many gym days this week has |
+| "Leg curl, 30, 40 and 50 for ten, the first was a warm-up" | `log_lifts`: one entry with three sets, of which two count |
+| "Leg press, 45 and 25 a side" | `log_lifts`: the total from the plates and what that machine weighs empty |
+| "My split is push, pull, legs, then upper body" | `training_plan`: kept, and the next day follows it |
+| "What should I train today?" | `lift_progress`: the next day of your split, your best sets and the weight planned for next time |
+| "What's on my list for this app?" | `list_notes`: every note, or one kind of them |
 | "What do I do on pull day?" | `lift_progress`: the day's exercises, biggest first, with your best sets and your own plan |
 | "The usual at Kabob House" | the dish saved with that place, counted the same way every time |
 
@@ -85,7 +93,7 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 248 tests
+python -m unittest discover -s tests -t .            # 280 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost

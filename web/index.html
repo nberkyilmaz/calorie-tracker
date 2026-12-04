@@ -20,6 +20,7 @@
     <button type="button" data-go="gym"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10"/></svg>Gym</button>
     <button type="button" data-go="weight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M4 8l5 4l4-2l7 6"/></svg>Weight</button>
     <button type="button" data-go="food"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v5a2.5 2.5 0 0 0 5 0V4M8.5 11.5V20M17 20V4c-2 1.5-3 4.5-3 8h3"/></svg>Food</button>
+    <button type="button" data-go="notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l4 4v12H6zM9 11h7M9 15h5"/></svg>Notes</button>
   </nav>
   <main id="app">
     <section class="login card" id="login" hidden>
@@ -102,6 +103,12 @@
             <div class="legend" id="training-legend"></div>
           </section>
 
+          <section class="card" aria-labelledby="plan-title">
+            <h2 id="plan-title">Plan</h2>
+            <div class="plan" id="plan"></div>
+            <div class="reply" id="plan-reply" aria-live="polite"></div>
+          </section>
+
           <section class="card" aria-labelledby="sessions-title">
             <h2 id="sessions-title">Sessions</h2>
             <p class="sub">The latest first. The name follows the sets in it.</p>
@@ -169,6 +176,29 @@
         </div>
       </div>
 
+      <div class="tab" data-tab="notes" hidden>
+        <div class="grid">
+          <section class="card" aria-labelledby="notes-title">
+            <h2 id="notes-title">Notes</h2>
+            <p class="sub">Body notes show on the weight chart, training notes with the lifts. The others are only here.</p>
+            <form class="move" id="note-form">
+              <label class="field wide" for="note-text"><span>New note</span><textarea id="note-text" rows="2"></textarea></label>
+              <label class="field" for="note-kind"><span>Kind</span>
+                <select id="note-kind">
+                  <option value="general">General</option>
+                  <option value="body">Body</option>
+                  <option value="training">Training</option>
+                  <option value="app">App</option>
+                </select></label>
+              <button class="primary" type="submit">Add</button>
+            </form>
+            <div class="reply" id="notes-reply" aria-live="polite"></div>
+            <div class="chips" id="note-kinds"></div>
+            <ul class="notes" id="notes"></ul>
+          </section>
+        </div>
+      </div>
+
       <footer>
         <span id="updated"></span>
         <span id="backed-up"></span>
@@ -181,5 +211,7 @@
   </main>
   <script src="tr.js"></script>
   <script src="app.js"></script>
+  <script src="gym.js"></script>
+  <script src="notes.js"></script>
 </body>
 </html>

@@ -79,7 +79,9 @@ class FoodAndWeightOnlyTest(unittest.TestCase):
     def test_no_gym_sleep_or_friend_tools(self):
         offered = tools.offered(run(self.tracker.targets()))
         names = {t["name"] for t in offered}
-        self.assertEqual({t["name"] for t in tools.TOOLS} - names, {"log_lifts", "lift_progress", "log_workout", "log_sleep", "friend_message"})
+        self.assertEqual({t["name"] for t in tools.TOOLS} - names, {
+            "log_lifts", "lift_progress", "log_workout", "exercise_setup", "training_plan", "log_sleep", "friend_message",
+        })
         fields = next(t for t in offered if t["name"] == "fix_entry")["inputSchema"]["properties"]
         self.assertIn("weight", fields)
         self.assertNotIn("reps", fields)

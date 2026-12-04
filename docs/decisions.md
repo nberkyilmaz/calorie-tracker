@@ -91,3 +91,21 @@ from the log, and whatever the owner says replaces them.
 
 **D22. Databases change first, and only by adding.** Every migration adds columns or tables. The old code
 runs on the new database, so a bad deploy is undone with `wrangler rollback` and the data stays where it is.
+
+**D23. Sets that differ stay one entry.** An entry keeps its columns (sets, reps, weight), which are its
+working sets and the best of them, and gets a list of every set only when they aren't all the same. So old
+entries needed no change, and code that doesn't know the list still reads a sensible number.
+
+**D24. The server adds the plates.** The model used to add the bar itself, and the same machine came out
+differently from week to week. Now it passes on what is on one side and the server adds what is saved for that
+machine. When nothing is saved it counts only the plates and says so.
+
+**D25. The split is the owner's own words.** "Legs + shoulders" is read for the muscles it names, and a
+session is matched to the day it fits best, of equals the one that was due first. Nobody has to say which day they did,
+and a day done out of order moves the rest along. They can say what is next, which counts until they train.
+
+**D26. The plan is not a note.** Rules such as "no deadlifts" used to be repeated in every new training note.
+They are one text now, without a date, changed where it stands.
+
+**D27. Notes have four kinds.** Two show somewhere (on the weight chart, with the lifts) and two only in the
+list. A note from before kinds were kept says by its first words which it is.

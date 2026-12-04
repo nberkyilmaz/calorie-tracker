@@ -35,4 +35,4 @@ jobs:
         with:
           node-version: 22
       - name: The dashboard script parses
-        run: node --check web/app.js && node --check web/tr.js
+        run: for f in web/*.js; do node --check "$f" || exit 1; done

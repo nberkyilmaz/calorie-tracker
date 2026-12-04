@@ -6,6 +6,7 @@ one: the order to train them in, and the order they are shown in.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -243,11 +244,11 @@ def _gym_labels(part: str, details: str, sets: list[dict[str, Any]]) -> list[str
     days = days_named(part)
     if not days:
         days = set(trained(sets))
-        if days == {"arms"}:
-            return ["Arms"]
+        if days & {"arms", "chest", "back"}:
+            return [day.capitalize() for day in ("chest", "back", "arms") if day in days] + [label for day, label, _ in _DAY_WORDS if day in days]
     if not days:
         if other := other_names(part):
-            return other[:1]
+            return other if set(other) <= {"Arms", "Back", "Chest"} else other[:1]
         votes = Counter()
         for exercise in [e for e in mentioned(f"{part}. {details}") if e.day != "other"]:
             votes[exercise.day] += 2 if exercise.compound else 1
@@ -258,14 +259,14 @@ def _gym_labels(part: str, details: str, sets: list[dict[str, Any]]) -> list[str
 def trained(sets: list[dict[str, Any]]) -> list[str]:
     """What a day's sets made of it, the main part first: ['legs', 'shoulders']. A curl at the end of push day
     doesn't make it a pull day, so a part counts with a compound lift in it. Shoulders also count with three
-    sets of anything, and a day of curls and pushdowns is 'arms'."""
+    sets of anything, a day of curls and pushdowns is 'arms', and bench and rows without any are 'chest' and 'back'."""
     found: dict[str, Exercise] = {}
     small = 0
     for row in sets:
         exercise = classify(row["exercise"])
-        if exercise and exercise.day != "other":
+        if exercise and exercise.day != "other" and (done := working(row)):
             found[exercise.name] = exercise
-            small += int(row["sets"]) if exercise.day == "shoulders" else 0
+            small += done if exercise.day == "shoulders" else 0
     if not found:
         return []
     if {exercise.muscle for exercise in found.values()} <= {"biceps", "triceps"}:
@@ -275,7 +276,11 @@ def trained(sets: list[dict[str, Any]]) -> list[str]:
         votes[exercise.day] += 2 if exercise.compound else 1
     whole = {exercise.day for exercise in found.values() if exercise.compound} | ({"shoulders"} if small >= 3 else set())
     main = votes.most_common(1)[0][0]
-    return [day for day, _ in votes.most_common() if day in whole or day == main]
+    days = [day for day, _ in votes.most_common() if day in whole or day == main]
+    muscles = {exercise.muscle for exercise in found.values()}
+    if {"push", "pull"} <= set(days) and not muscles & {"biceps", "triceps"}:
+        days = [{"push": "chest", "pull": "back"}.get(day, day) for day in days]
+    return days
 
 
 def _cardio_label(part: str) -> str:
@@ -314,6 +319,70 @@ def training_week(
     return {"goal": goal, "weeks": weeks, "next": {"day": following, "last": last.get(following)} if following else None}
 
 
+# --- one row, several sets -----------------------------------------------------------------
+
+WARM_UP, DROP = "warm-up", "drop"
+KINDS = ("work", WARM_UP, DROP)
+
+
+def each(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every set of a row: {"lb", "reps", "kind"}, where the kind is None for a working set."""
+    if row.get("set_list"):
+        return [{"lb": s["lb"], "reps": int(s["reps"]), "kind": s.get("kind")} for s in json.loads(row["set_list"])]
+    return [{"lb": row["weight_lb"], "reps": int(row["reps"]), "kind": None} for _ in range(int(row["sets"]))]
+
+
+def counted(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sets that count towards a best: all but the warm-ups."""
+    return [s for s in each(row) if s["kind"] != WARM_UP]
+
+
+def working(row: dict[str, Any]) -> int:
+    return len(counted(row)) if row.get("set_list") else int(row["sets"])
+
+
+def best_set(name: str, sets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The strongest of some sets, the later one of two that are equal."""
+    return max(enumerate(sets), key=lambda pair: (strength(name, pair[1]["lb"], pair[1]["reps"]), pair[0]))[1] if sets else None
+
+
+def as_row(name: str, sets: list[dict[str, Any]]) -> dict[str, Any]:
+    """The columns these sets are kept in. Straight sets, all the same, need no list."""
+    work = [s for s in sets if s["kind"] != WARM_UP]
+    top = best_set(name, work or sets)
+    same = all(s["kind"] is None and s["lb"] == top["lb"] and s["reps"] == top["reps"] for s in sets)
+    return {
+        "sets": sum(1 for s in work if s["kind"] is None) or len(work), "reps": top["reps"], "weight_lb": top["lb"],
+        "set_list": None if same else json.dumps([{k: v for k, v in s.items() if v is not None} for s in sets]),
+    }
+
+
+def runs(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sets with equal ones in a row put together: {"n", "lb", "reps", "kind"}."""
+    out: list[dict[str, Any]] = []
+    for s in each(row):
+        if out and all(out[-1][key] == s[key] for key in ("lb", "reps", "kind")):
+            out[-1]["n"] += 1
+        else:
+            out.append({"n": 1, **s})
+    return out
+
+
+def row_line(row: dict[str, Any], unit: str = "lb") -> str:
+    """One row as it is said and written: 'bench press, warm-up 1 x 10 at 95 lb, 3 x 8 at 135 lb, drop set 1 x 12 at 95 lb'."""
+    name = row["exercise"]
+    if not row.get("set_list"):
+        return set_line(name, int(row["sets"]), int(row["reps"]), row["weight_lb"], unit)
+    parts, kind = [], None
+    for run in runs(row):
+        text = set_line("", run["n"], run["reps"], run["lb"], unit, name).strip()
+        if run["kind"] != kind:
+            text = {WARM_UP: "warm-up ", DROP: "drop set ", None: ""}[run["kind"]] + text
+            kind = run["kind"]
+        parts.append(text)
+    return f"{name}{',' if row['set_list'] and parts[0][0].isalpha() else ''} " + ", ".join(parts)
+
+
 def is_assisted(name: str) -> bool:
     return "assisted" in name.lower() and "unassisted" not in name.lower()
 
@@ -334,9 +403,9 @@ def describe_set(name: str, weight: float, reps: int, unit: str = "lb") -> str:
     return f"{load_text(weight, unit)} x {reps}" if weight > 0 else f"{reps} reps at bodyweight"
 
 
-def set_line(name: str, sets: int, reps: int, weight: float, unit: str = "lb") -> str:
+def set_line(name: str, sets: int, reps: int, weight: float, unit: str = "lb", exercise: str | None = None) -> str:
     """One logged set, as it stands in the workout's details: 'bench press 3 x 8 at 135 lb'."""
-    if is_assisted(name):
+    if is_assisted(exercise or name):
         return f"{name} {sets} x {reps} with {load_text(weight, unit)} of help"
     return f"{name} {sets} x {reps} at " + (load_text(weight, unit) if weight > 0 else "bodyweight")
 
@@ -347,6 +416,8 @@ def sorted_under(names: list[str]) -> str:
     for name in dict.fromkeys(names):
         exercise = classify(name)
         groups.setdefault(exercise.day if exercise else "other", []).append(name)
+    if not groups:
+        return ""
     if len(groups) == 1:
         return f"Under {next(iter(groups))}."
     return "Under " + " and ".join(f"{day} ({', '.join(groups[day])})" for day in DAYS if day in groups) + "."
@@ -379,9 +450,10 @@ def build(
     workouts: list[dict[str, Any]],
     notes: list[dict[str, str]],
     unit: str = "lb",
+    planned: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Every lift by part of the body, biggest first: the logged ones, the ones a workout only names, and the
-    ones a goal or a training plan names that have no sets yet."""
+    ones a goal or a training plan names that have no sets yet. `planned`: the ones with a weight for next time."""
     by_lift: dict[str, list[dict[str, Any]]] = {}
     for row in sets:
         by_lift.setdefault(row["exercise"], []).append(row)
@@ -396,24 +468,24 @@ def build(
         lifts.append({"name": name, "day": exercise.day if exercise else "other", "goal": goals.get(name), **data})
 
     for name, rows in by_lift.items():
-        def best_of(some: list[dict[str, Any]], lift: str = name) -> dict[str, Any]:
-            # The latest one, when two are equal.
-            return max(some, key=lambda r: (strength(lift, r["weight_lb"], int(r["reps"])), r["date"]))
-
-        top = best_of(rows)
-        dates = sorted({r["date"] for r in rows})
-        value = set_max(name, top["weight_lb"], int(top["reps"]))
+        done = [{"date": row["date"], **s} for row in sorted(rows, key=lambda row: row["date"]) for s in counted(row)]
+        if not done:
+            add(name, status="warmed up", last_date=max(row["date"] for row in rows), estimated_max=None)
+            continue
+        top = best_set(name, done)
+        dates = sorted({s["date"] for s in done})
+        value = set_max(name, top["lb"], top["reps"])
         change = None
         if len(dates) > 1 and value is not None:
             # Best set against best set: the order within a session says nothing.
-            first, last = (best_of([r for r in rows if r["date"] == d]) for d in (dates[0], dates[-1]))
-            maxes = [set_max(name, r["weight_lb"], int(r["reps"])) for r in (first, last)]
+            first, last = (best_set(name, [s for s in done if s["date"] == d]) for d in (dates[0], dates[-1]))
+            maxes = [set_max(name, s["lb"], s["reps"]) for s in (first, last)]
             if None not in maxes:
                 change = round(maxes[1] - maxes[0], 1)
         add(
-            name, status="logged", best_weight=top["weight_lb"], best_reps=int(top["reps"]), best_date=top["date"],
+            name, status="logged", best_weight=top["lb"], best_reps=top["reps"], best_date=top["date"],
             last_date=dates[-1], estimated_max=round(value, 1) if value is not None else None,
-            best_text=describe_set(name, top["weight_lb"], int(top["reps"]), unit), assisted=is_assisted(name),
+            best_text=describe_set(name, top["lb"], top["reps"], unit), assisted=is_assisted(name),
             sessions=len(dates), change=change,
         )
     for name in goals:
@@ -425,6 +497,9 @@ def build(
         for exercise in mentioned(f"{workout['summary']}. {workout.get('details') or ''}"):
             if exercise.name not in covered:
                 add(exercise.name, status="in words", last_date=workout["date"], estimated_max=None)
+    for name in planned:
+        if (exercise := classify(name)) and exercise.name not in covered or not exercise and name not in by_lift:
+            add(name, status="planned", estimated_max=None)
     for note in notes:
         if plan := PLAN.search(note["text"]):
             for exercise in mentioned(note["text"][plan.end():]):

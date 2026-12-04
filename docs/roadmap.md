@@ -10,6 +10,8 @@ Done:
 - The evening nudge, built and off by default.
 - Markdown export that the importer reads back to the same totals.
 - Restaurant memory, amounts said as words, gym sets toward the lift goals.
+- Sets that differ in one entry, with warm-ups and drop sets; machines that remember what they weigh; the owner's own split,
+  a standing plan, and notes of four kinds with a list of all of them.
 - A day that ends at 5 am, one gym session a day with its start, end and length, moving things to another
   day in one go, shoulders as a group of their own, and migrations for databases that exist.
 - Corrections by voice for anything logged; sleep logged by voice; a second person with their own

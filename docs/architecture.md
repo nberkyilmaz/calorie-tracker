@@ -7,7 +7,7 @@
 | `src/worker.py` | The Cloudflare Worker's entry: hands each request to `web.route` with a D1 store |
 | `calories/web.py` | Routes: `/mcp/<token>` (or `/mcp` with a Bearer token), `/api/overview`, `/api/tool`, `/api/export`, `/api/nudge`, `/health` |
 | `calories/mcp.py` | JSON-RPC 2.0 and the MCP methods: `initialize`, `tools/list`, `tools/call`, `ping`, notifications |
-| `calories/tools.py` | The 21 tool definitions, written for a model hearing speech, which of them a person is offered, and their argument checks |
+| `calories/tools.py` | The 24 tool definitions, written for a model hearing speech, which of them a person is offered, and their argument checks |
 | `calories/service.py` | `Tracker`: every operation, each returning a `Reply` (speakable text plus data) |
 | `calories/corrections.py` | Changing or removing anything logged, by "last" or by number |
 | `calories/sessions.py` | The day's one gym session: its name and details written from its sets, its start, end and length, and which sets are logged already |
@@ -21,9 +21,12 @@
 | `calories/parse.py`, `importer.py`, `checks.py` | Reading and checking an exported Markdown log |
 | `calories/export.py` | The whole log back out as Markdown, in the shape the importer reads |
 | `calories/lifts.py` | Which gym day an exercise belongs to and how big a lift it is; the lifts by push, pull, legs and shoulders |
+| `calories/machines.py` | What an exercise is done on: totals from plates per side, one name per lift, the weight planned for next time |
+| `calories/rotation.py`, `plan.py` | The owner's split and which day of it is next; the standing plan |
+| `calories/notes.py` | Kinds of notes, where each shows, and the list of all of them |
 | `calories/backup.py` | A checked copy of the live database, a page at a time, and the SQL that puts one back |
 | `calories/local.py` | The local HTTP server (with the dashboard) and the stdio transport |
-| `web/` | The dashboard: `index.html`, `app.js`, `style.css`, and `tr.js` with every sentence in Turkish, served as Workers static assets |
+| `web/` | The dashboard: `index.html`, `app.js` with `gym.js` and `notes.js`, `style.css`, and `tr.js` with every sentence in Turkish, served as Workers static assets |
 
 ## A voice request, end to end
 

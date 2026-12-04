@@ -3,7 +3,8 @@ workouts and notes.
 
 A row is named the way it is said ("last" for the latest food, "last weigh-in", "last set")
 or by its number in the day's detail, where a letter says what it is: 140 is a food, w16 a
-weigh-in, s2 a night, g12 a gym set, x3 a workout, n5 a note.
+weigh-in, s2 a night, g12 a gym set (g12.2 the second set in it), x3 a workout, n5 a note,
+i4 a note from the imported log.
 """
 
 from __future__ import annotations
@@ -12,12 +13,12 @@ import re
 from datetime import date
 from typing import Any
 
-from . import analytics, lifts, moving, sessions, sleep
+from . import analytics, lifts, machines, moving, notes, sessions, sleep
 from .service import Reply, Tracker, body_pounds, day_name, drop_mornings
 from .store import Statement, one
 
-TABLES = {"": "entries", "w": "weigh_ins", "s": "sleep", "g": "lifts", "x": "workouts", "n": "events"}
-NAMES = {"": "food", "w": "weigh-in", "s": "night", "g": "gym set", "x": "workout", "n": "note"}
+TABLES = {"": "entries", "w": "weigh_ins", "s": "sleep", "g": "lifts", "x": "workouts", "n": "events", "i": "notes"}
+NAMES = {"": "food", "w": "weigh-in", "s": "night", "g": "gym set", "x": "workout", "n": "note", "i": "note"}
 SAID = [  # in this order: a "gym note" is a note, a "gym set" is a set
     ("n", r"\bnotes?\b|\bevents?\b"),
     ("w", r"weigh|\bweight\b|\bscale\b"),
@@ -25,7 +26,7 @@ SAID = [  # in this order: a "gym note" is a note, a "gym set" is a set
     ("g", r"\bsets?\b|\blifts?\b"),
     ("x", r"workout|exercise|training|\bgym\b"),
 ]
-NUMBERED = re.compile(r"^([wsgxn]?)\s*#?\s*(\d+)$")
+NUMBERED = re.compile(r"^([wsgxni]?)\s*#?\s*(\d+)(?:\.(\d+))?$")
 LATEST = re.compile(r"^(?:the |my )?(?:last|latest|previous|most recent)\b")
 FOOD_FIELDS = ("food", "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g")
 HELP = "Ask for the day with detail to see the numbers, or say 'last' and what it is: 'last weigh-in'."
@@ -39,8 +40,10 @@ async def _guess(t: Tracker, changes: dict[str, Any]) -> str:
     """What a bare 'last' means, going by what changes: a new weight isn't for a food."""
     if any(changes.get(key) is not None for key in ("asleep", "awake", "hours", "feel")):
         return "s"
-    if any(changes.get(key) is not None for key in ("reps", "sets", "exercise")):
+    if any(changes.get(key) is not None for key in ("reps", "sets", "exercise", "set_list", "set", "plates_per_side")) or changes.get("kind") in lifts.KINDS:
         return "g"
+    if changes.get("about"):
+        return "n"
     if any(changes.get(key) is not None for key in ("start", "end", "minutes")):
         return "x"
     if changes.get("kind"):
@@ -56,7 +59,7 @@ async def find(t: Tracker, entry_id: Any, changes: dict[str, Any] | None = None)
     said = str(entry_id).strip().strip("[]").lstrip("#").strip().lower()
     if match := NUMBERED.match(said):
         row = await one(t.store, f"SELECT * FROM {TABLES[match[1]]} WHERE id = ? AND deleted_at IS NULL", (int(match[2]),))
-        return (match[1], row) if row else None
+        return (match[1], {**row, "chosen": int(match[3]) if match[3] else None}) if row else None
     if not LATEST.match(said):
         return None
     letter = next((letter for letter, pattern in SAID if re.search(pattern, said)), None)
@@ -66,8 +69,7 @@ async def find(t: Tracker, entry_id: Any, changes: dict[str, Any] | None = None)
     return (letter, row) if row else None
 
 
-def _set_line(row: dict[str, Any], unit: str) -> str:
-    return lifts.set_line(row["exercise"], int(row["sets"]), int(row["reps"]), row["weight_lb"], unit)
+_set_line = lifts.row_line
 
 
 # --- taking something out -------------------------------------------------------------
@@ -81,6 +83,11 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
     if letter == "":
         return await t.remove_entry(row["id"])
     targets = await t.targets()
+    if letter == "i":
+        await t.store.run("UPDATE notes SET deleted_at = ? WHERE id = ?", (t.stamp(), row["id"]))
+        return Reply(f"Removed the note: {row['text'].rstrip('.')}.", {"id": f"i{row['id']}"})
+    if letter == "g" and row.get("chosen"):
+        return await _remove_one(t, row)
     when = date.fromisoformat(row["date"])
     day = day_name(when, await t.today())
     statements = [moving.gone(TABLES[letter], t.stamp(), row["id"])]
@@ -105,6 +112,17 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
     return Reply(f"Removed {said} ({day}).", {"id": f"{letter}{row['id']}", "date": row["date"]})
 
 
+async def _remove_one(t: Tracker, row: dict[str, Any]) -> Reply:
+    """One set out of an entry that has several."""
+    sets = lifts.each(row)
+    if not 1 <= row["chosen"] <= len(sets):
+        return Reply(f"Not changed: that entry has {len(sets)} set{'s' if len(sets) != 1 else ''}.", error=True)
+    if len(sets) == 1:
+        return await remove(t, f"g{row['id']}")
+    gone = sets.pop(row["chosen"] - 1)
+    return await _save_set(t, row, {**row, **lifts.as_row(row["exercise"], sets)}, f"without the {lifts.describe_set(row['exercise'], gone['lb'], gone['reps'], (await t.targets()).unit)}")
+
+
 # --- changing something -----------------------------------------------------------------
 
 
@@ -119,21 +137,26 @@ async def fix(t: Tracker, entry_id: Any, changes: dict[str, Any]) -> Reply:
         "": (*FOOD_FIELDS, "date"),
         "w": ("weight", "kind", "text", "date"),
         "s": ("asleep", "awake", "hours", "feel", "text", "date"),
-        "g": ("exercise", "sets", "reps", "weight", "date"),
+        "g": ("exercise", "sets", "reps", "weight", "plates_per_side", "kind", "set_list", "date"),
         "x": ("text", "kcal", "start", "end", "minutes", "date"),
-        "n": ("text", "date"),
+        "n": ("text", "about", "date"),
+        "i": ("text",),
     }[letter]
     if not any(key in changes for key in useful):
         return Reply(f"Not changed: for a {NAMES[letter]}, give what changes ({', '.join(useful)}).", error=True)
     if letter == "":
         return await t.fix_entry(row["id"], **{k: changes[k] for k in FOOD_FIELDS if k in changes}, day=changes.get("date"))
+    if letter == "i":
+        text = str(changes["text"]).strip()
+        await t.store.run("UPDATE notes SET text = ? WHERE id = ?", (text, row["id"]))
+        return Reply(f"The note is changed: {text.rstrip('.')}.", {"id": f"i{row['id']}"})
     when = await t.day(changes["date"], exact=True) if "date" in changes else date.fromisoformat(row["date"])
     return await {"w": _fix_weigh_in, "s": _fix_night, "g": _fix_set, "x": _fix_workout, "n": _fix_note}[letter](t, row, changes, when)
 
 
 async def _changed(t: Tracker, letter: str, row: dict[str, Any], when: date, said: str) -> Reply:
     day = day_name(when, await t.today())
-    return Reply(f"{day}'s {NAMES[letter]} is changed: {said}.", {"id": f"{letter}{row['id']}", "date": when.isoformat()})
+    return Reply(f"{day}'s {NAMES[letter]} is changed: {said}{'' if said.endswith('...') else '.'}", {"id": f"{letter}{row['id']}", "date": when.isoformat()})
 
 
 async def _fix_weigh_in(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
@@ -175,11 +198,13 @@ async def _fix_night(t: Tracker, row: dict[str, Any], changes: dict[str, Any], w
 
 
 async def _fix_note(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
-    text = str(changes.get("text") or row["text"]).strip()
-    if lifts.TRAINING_NOTE.match(row["text"]) and not lifts.TRAINING_NOTE.match(text):
-        text = f"Training note: {text}"  # it stays with the gym lifts
-    await t.store.run("UPDATE events SET text = ?, date = ? WHERE id = ?", (text, when.isoformat(), row["id"]))
-    return await _changed(t, "n", row, when, text.rstrip("."))
+    before = notes.kind_of(row)
+    kind = changes["about"] if changes.get("about") in notes.KINDS else before
+    text = notes.as_kind(str(changes.get("text") or row["text"]), kind)
+    await t.store.run("UPDATE events SET text = ?, kind = ?, date = ? WHERE id = ?", (text, kind, when.isoformat(), row["id"]))
+    said = " ".join(text.split()).rstrip(".")
+    said = said if len(said) <= 300 else said[:297].rstrip() + "..."
+    return await _changed(t, "n", row, when, said + (f"{'' if said.endswith('...') else '.'} It now shows {notes.KINDS[kind]}" if kind != before else ""))
 
 
 async def _fix_workout(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
@@ -220,21 +245,42 @@ async def _sets_of(t: Tracker, workout: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
+    """In an entry whose sets differ, a new weight is for the last one, unless they say which."""
     unit = (await t.targets()).unit
-    lb = row["weight_lb"]
-    if "weight" in changes:
-        lb = round(analytics.pounds(changes["weight"], changes.get("unit") or unit), 2)
-    new = {
-        **row,
-        "exercise": lifts.exercise_name(str(changes["exercise"])) if changes.get("exercise") else row["exercise"],
-        "sets": int(changes.get("sets", row["sets"])), "reps": int(changes.get("reps", row["reps"])),
-        "weight_lb": lb, "date": when.isoformat(),
-    }
-    if new["sets"] < 1 or new["reps"] < 1 or lb < 0:
+    name = row["exercise"]
+    if changes.get("exercise"):
+        name = machines.known_name(lifts.exercise_name(str(changes["exercise"])), await machines.names(t))
+    profile = (await t.profiles()).get(name)
+    sets = [dict(s) for s in lifts.each(row)]
+    if changes.get("set_list"):
+        sets, _ = machines.sets_from({"set_list": changes["set_list"], "unit": changes.get("unit")}, name, unit, profile)
+    which = int(changes.get("set") or row.get("chosen") or 0)
+    if which and not 1 <= which <= len(sets):
+        return Reply(f"Not changed: that entry has {len(sets)} set{'s' if len(sets) != 1 else ''}.", error=True)
+    if "sets" in changes:
+        if row.get("set_list") and not changes.get("set_list"):
+            return Reply("Not changed: its sets differ, so give all of them in set_list.", error=True)
+        sets = [dict(sets[0]) for _ in range(int(changes["sets"]))] if sets else []
+    chosen = [sets[which - 1]] if which else sets[-1:] if row.get("set_list") else sets
+    for one_set in chosen:
+        if "weight" in changes:
+            one_set["lb"] = round(analytics.pounds(changes["weight"], changes.get("unit") or unit), 2)
+        if changes.get("plates_per_side") is not None:
+            one_set["lb"], _ = machines.total(name, changes["plates_per_side"], changes.get("unit") or unit, profile)
+        if "reps" in changes:
+            one_set["reps"] = int(changes["reps"])
+        if changes.get("kind") in lifts.KINDS:
+            one_set["kind"] = None if changes["kind"] == "work" else changes["kind"]
+    if not sets or any(s["reps"] < 1 or s["lb"] < 0 for s in sets):
         return Reply("Not changed: sets and reps start at 1. To take the set out, use remove_entry.", error=True)
+    return await _save_set(t, row, {**row, "exercise": name, **lifts.as_row(name, sets), "date": when.isoformat()})
+
+
+async def _save_set(t: Tracker, row: dict[str, Any], new: dict[str, Any], said: str = "") -> Reply:
+    unit, when = (await t.targets()).unit, date.fromisoformat(new["date"])
     statements: list[Statement] = [(
-        "UPDATE lifts SET exercise = ?, sets = ?, reps = ?, weight_lb = ?, date = ? WHERE id = ?",
-        (new["exercise"], new["sets"], new["reps"], lb, new["date"], row["id"]),
+        "UPDATE lifts SET exercise = ?, sets = ?, reps = ?, weight_lb = ?, set_list = ?, date = ? WHERE id = ?",
+        (new["exercise"], new["sets"], new["reps"], new["weight_lb"], new["set_list"], new["date"], row["id"]),
     )]
     if new["date"] != row["date"]:
         statements += await moving.sets_to(t, [new], when)
@@ -244,4 +290,4 @@ async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], whe
             after = [new if s["id"] == row["id"] else s for s in sessions.kept(sets)]
             statements.append(moving.rewrite(t, workout, after, [*sets, new], unit))
     await t.store.batch(statements)
-    return await _changed(t, "g", row, when, f"{_set_line(new, unit)}, it was {_set_line(row, unit)}")
+    return await _changed(t, "g", row, when, f"{_set_line(new, unit)}, {said or f'it was {_set_line(row, unit)}'}")

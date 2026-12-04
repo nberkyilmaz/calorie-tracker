@@ -157,7 +157,8 @@ class OneSessionTest(Case):
             return lifts.trained([{"exercise": name, "sets": 3} for name in names])
         self.assertEqual(day("bench press", "chest fly", "hammer curl", "curl"), ["push"])
         self.assertEqual(day("hammer curl", "triceps pushdown"), ["arms"])
-        self.assertEqual(day("bench press", "barbell row", "chest fly"), ["push", "pull"])
+        self.assertEqual(day("bench press", "barbell row", "chest fly"), ["chest", "back"])
+        self.assertEqual(day("bench press", "barbell row", "triceps pushdown"), ["push", "pull"])
         self.assertEqual(day("plank"), [])
 
     def test_a_list_of_exercises_from_before_gives_way_to_the_sets(self):

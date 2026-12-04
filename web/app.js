@@ -94,7 +94,7 @@ $("refresh").addEventListener("click", () => refresh());
 // A home screen app stays open for days, so it has to notice two things by itself when it comes
 // back to the front: food logged by voice since, and a newer version of this page.
 async function pageVersion() {
-  const tags = await Promise.all(["/app.js", "/tr.js", "/style.css"].map(async (path) => {
+  const tags = await Promise.all(["/app.js", "/gym.js", "/notes.js", "/tr.js", "/style.css"].map(async (path) => {
     const response = await fetch(path, { method: "HEAD", cache: "no-store" });
     return response.ok ? response.headers.get("etag") : null;
   }));
@@ -104,7 +104,7 @@ async function pageVersion() {
 const loadedVersion = pageVersion().catch(() => null);
 
 async function refresh() {
-  const typing = $("log-input").value.trim() || $("token").value.trim();
+  const typing = $("log-input").value.trim() || $("token").value.trim() || writing();
   if (!typing) {
     const [before, now] = await Promise.all([loadedVersion, pageVersion().catch(() => null)]);
     if (before && now && before !== now) {
@@ -227,7 +227,7 @@ async function load() {
 
 // --- tabs ----------------------------------------------------------------------
 
-const TABS = ["today", "gym", "weight", "food"];
+const TABS = ["today", "gym", "weight", "food", "notes"];
 const scrolled = {}; // each tab keeps its place
 let tab = null;
 
@@ -245,9 +245,9 @@ function showTab(name) {
   if (tab) scrolled[tab] = window.scrollY;
   tab = name;
   for (const panel of document.querySelectorAll(".tab")) panel.hidden = panel.dataset.tab !== name;
-  for (const button of document.querySelectorAll("#tabs button")) {
-    if (button.dataset.go === name) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
+  for (const tabButton of document.querySelectorAll("#tabs button")) {
+    if (tabButton.dataset.go === name) tabButton.setAttribute("aria-current", "page");
+    else tabButton.removeAttribute("aria-current");
   }
   // In the address, so that a reload (a new version of the page) comes back to the same tab.
   history.replaceState(null, "", name === "today" ? location.pathname : `#${name}`);
@@ -255,7 +255,7 @@ function showTab(name) {
   window.scrollTo(0, scrolled[name] || 0);
 }
 
-for (const button of document.querySelectorAll("#tabs button")) button.addEventListener("click", () => showTab(button.dataset.go));
+for (const tabButton of document.querySelectorAll("#tabs button")) tabButton.addEventListener("click", () => showTab(tabButton.dataset.go));
 showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today");
 
 // Someone who only keeps food and weight gets no Gym tab.
@@ -386,6 +386,51 @@ function table(node, head, rows) {
   });
 }
 
+function el(tag, cls, content) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (content != null) node.textContent = content;
+  return node;
+}
+
+// A label with its box, for a form.
+let fields = 0;
+function field(label, input, wide = false) {
+  const box = el("label", wide ? "field wide" : "field");
+  input.id = input.id || `field-${++fields}`;
+  box.htmlFor = input.id;
+  box.append(el("span", "", label), input);
+  return box;
+}
+
+function box(tag, value = "", type = "") {
+  const node = el(tag);
+  if (type) node.type = type;
+  node.value = value ?? "";
+  return node;
+}
+
+function choice(options, value) {
+  const node = el("select");
+  for (const [key, label] of options) {
+    const option = el("option", "", label);
+    option.value = key;
+    node.appendChild(option);
+  }
+  if (value != null) node.value = value;
+  return node;
+}
+
+function button(label, cls = "", onClick = null) {
+  const node = el("button", cls, label);
+  node.type = onClick ? "button" : "submit";
+  if (onClick) node.addEventListener("click", onClick);
+  return node;
+}
+
+// Something being written here would be lost if the page were drawn again under it.
+const writing = (id) => document.querySelector(`${id ? `#${id} ` : ""}form.editing`);
+
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // --- sections ----------------------------------------------------------------
@@ -472,12 +517,14 @@ function render() {
   drawCharts();
   drawWeek();
   drawTraining();
+  drawPlan();
   drawSessions();
   drawMove();
   drawBackup();
   drawSources();
   drawLifts();
   drawFoods();
+  drawNotes();
   drawChecks();
 }
 
@@ -570,140 +617,10 @@ function drawWeek() {
   }));
 }
 
-// "Gym: legs and shoulders" is put together by the server from the sets, in English.
-function sessionName(summary) {
-  if (!turkish()) return summary;
-  const words = { push: "Push", pull: "Pull", legs: "Legs", shoulders: "Delts", arms: "Arms" };
-  return summary.split("; ").map((part) => {
-    const days = part.match(/^Gym: ((?:push|pull|legs|shoulders|arms)(?:(?:, | and )(?:push|pull|legs|shoulders|arms))*)$/);
-    if (days) return `${say("Gym")}: ${days[1].split(/, | and /).map((day) => say(words[day])).join(", ")}`;
-    return part.replace(/^Gym\b/, say("Gym"));
-  }).join("; ");
-}
-
-function lengthText(w) {
-  const pad = (n) => String(n).padStart(2, "0");
-  if (!w.minutes) return w.started && !w.ended ? say("from {start}", { start: w.started }) : "";
-  const hours = Math.floor(w.minutes / 60);
-  const values = { h: hours, min: hours ? pad(w.minutes % 60) : w.minutes };
-  const length = hours ? say("{h} h {min} min", values) : say("{min} min", values);
-  if (!w.started || !w.ended) return length;
-  const times = { length, start: w.started, end: w.ended };
-  return w.timing === "logged" ? say("{length}, {start} to {end} by the sets logged", times) : say("{length}, {start} to {end}", times);
-}
-
 const daysAgo = (d) => {
   const ago = Math.round((parseDay(data.today) - parseDay(d)) / 864e5);
   return ago === 0 ? say("today") : ago === 1 ? say("yesterday") : say("{n} days ago", { n: ago });
 };
-
-// Which day comes next, how many this week, and what each day of the last two weeks was.
-function drawTraining() {
-  const { next, weeks, goal } = data.training;
-  const make = (tag, cls, content) => {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (content != null) node.textContent = content;
-    return node;
-  };
-  const button = $("next-day");
-  button.textContent = next ? say(next.day[0].toUpperCase() + next.day.slice(1)) : say("Any day");
-  button.disabled = !next;
-  button.onclick = () => next && $(`gym-${next.day}`)?.scrollIntoView({ behavior: "smooth" });
-  $("next-note").textContent = !next ? say("Nothing logged yet") : next.last ? say("Last done {ago}", { ago: daysAgo(next.last) }) : say("Not done yet");
-  const done = weeks[0].gym_days;
-  $("gym-days").replaceChildren(document.createTextNode(String(done)), make("span", "", ` ${say("of {goal}", { goal })}`));
-  $("gym-pips").replaceChildren(...Array.from({ length: Math.max(goal, done) }, (_, i) => make("span", i < done ? "done" : "")));
-
-  $("training-weeks").replaceChildren(...weeks.map((week, index) => {
-    const box = make("div", "train-week");
-    const heading = make("h3", "", index === 0 ? say("This week") : say("Last week"));
-    heading.appendChild(make("span", "", week.gym_days === 1 ? say("{n} gym day", { n: 1 }) : say("{n} gym days", { n: week.gym_days })));
-    const list = make("ul", "train-days");
-    list.append(...week.days.map((day) => {
-      const item = make("li", day.date === data.today ? "today" : day.date > data.today ? "ahead" : "");
-      const all = [...day.gym, ...day.cardio].map((name) => say(name));
-      item.setAttribute("aria-label", `${dayLabel(day.date)}: ${all.join(", ") || (day.date > data.today ? say("not yet") : say("rest"))}`);
-      item.append(
-        make("div", "dow", dayLabel(day.date, { weekday: "short" }).replace(".", "")),
-        make("div", "dom", String(parseDay(day.date).getDate())),
-        ...day.gym.map((name) => make("span", "act gym", say(name))),
-        ...day.cardio.map((name) => make("span", "act", say(name))),
-      );
-      return item;
-    }));
-    box.append(heading, list);
-    return box;
-  }));
-  legend($("training-legend"), [["box gym", null, say("Gym")], ["box", null, say("Other activity")]]);
-}
-
-// The latest gym sessions, each with its sets and a way to put it under another day.
-function drawSessions() {
-  const el = (tag, cls, content) => {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (content != null) node.textContent = content;
-    return node;
-  };
-  const setText = (s) => {
-    const load = /^assisted /.test(s.exercise) ? `−${loadText(s.weight_lb)}` : s.weight_lb > 0 ? loadText(s.weight_lb) : say("bodyweight");
-    return `${s.sets} × ${s.reps}, ${load}`;
-  };
-  // A line for each exercise, with its sets under each other.
-  const exercises = (sets) => {
-    const byName = new Map();
-    for (const s of sets) byName.set(s.exercise, [...(byName.get(s.exercise) || []), s]);
-    const list = el("dl");
-    list.append(...[...byName].map(([name, own]) => {
-      const row = el("div");
-      const lines = el("dd");
-      lines.append(...own.map((s) => el("div", "", setText(s))));
-      row.append(el("dt", "", exerciseName(name)), lines);
-      return row;
-    }));
-    return list;
-  };
-  const items = data.gym.sessions.map((session) => {
-    const item = el("li");
-    const head = el("div", "head");
-    const button = el("button", "", say("Move"));
-    button.type = "button";
-    button.setAttribute("aria-expanded", "false");
-    head.append(el("div", "", ""), button);
-    head.firstChild.append(el("strong", "", sessionName(session.summary)));
-    item.append(head, el("div", "detail", [dayLabel(session.date), lengthText(session)].filter(Boolean).join(" · ")));
-    if (session.sets.length) item.appendChild(exercises(session.sets));
-
-    const form = el("form");
-    form.hidden = true;
-    const label = el("label", "", say("It belongs to"));
-    const to = el("input");
-    to.type = "date";
-    to.required = true;
-    to.max = data.today;
-    to.value = addDays(session.date, -1);
-    to.id = `move-session-${session.id}`;
-    label.htmlFor = to.id;
-    const go = el("button", "primary", say("Move"));
-    go.type = "submit";
-    form.append(label, to, go);
-    button.addEventListener("click", () => {
-      form.hidden = !form.hidden;
-      button.setAttribute("aria-expanded", String(!form.hidden));
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      runTool("move_entries", { date: session.date, to: to.value }, $("sessions-reply"));
-    });
-    item.appendChild(form);
-    return item;
-  });
-  $("sessions").replaceChildren(...items.slice(0, 2));
-  $("sessions-earlier").replaceChildren(...items.slice(2));
-  $("sessions-more").hidden = items.length <= 2;
-  if (!data.gym.sessions.length) $("sessions").textContent = say("Nothing logged yet");
-}
 
 // The same for food, weigh-ins and notes, from a time on or up to one.
 function drawMove() {
@@ -735,83 +652,6 @@ function drawBackup() {
   else if (old) $("backed-up").textContent = say("Backed up to your computer {ago}. Turn the computer on to make a new one", { ago: daysAgo(last) });
   else $("backed-up").textContent = say("Backed up to your computer {ago}", { ago: daysAgo(last) });
   $("backed-up").classList.toggle("warn", old);
-}
-
-// Exercises are kept under their English names; tr.js has each one in Turkish.
-function exerciseName(name) {
-  const helped = name.match(/^assisted (.+)$/);
-  return helped ? say("assisted {exercise}", { exercise: say(helped[1]) }) : say(name);
-}
-
-function setText(lift) {
-  if (lift.assisted) return say("{reps} reps with {weight} of help", { reps: lift.best_reps, weight: loadText(lift.best_weight) });
-  if (lift.best_weight <= 0) return say("{reps} reps at bodyweight", { reps: lift.best_reps });
-  return `${loadText(lift.best_weight)} × ${lift.best_reps}`;
-}
-
-// Push, pull, legs and shoulders, in the order the server gives: the biggest compound lift first.
-function drawLifts() {
-  const shortDay = (d) => dayLabel(d, { month: "short", day: "numeric" });
-  const el = (tag, cls, content) => {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (content != null) node.textContent = content;
-    return node;
-  };
-  $("gym-notes").replaceChildren(...data.gym.notes.map((note) => {
-    const box = el("div", "gym-note");
-    box.append(el("div", "day", say("Your note, {day}", { day: shortDay(note.date) })), el("p", "", note.text));
-    return box;
-  }));
-
-  const drawLift = (lift) => {
-    const box = el("div", "lift");
-    const name = el("div", "name");
-    name.appendChild(el("span", "", exerciseName(lift.name)));
-    if (lift.status === "planned") name.appendChild(el("span", "tag", say("Planned")));
-    else if (lift.estimated_max != null) name.appendChild(el("span", "", weightText(lift.estimated_max, 0)));
-    box.appendChild(name);
-    if (lift.goal) {
-      const meter = el("div", "meter");
-      const fill = el("span");
-      fill.style.width = `${Math.min(100, ((lift.estimated_max || 0) / lift.goal) * 100)}%`;
-      meter.appendChild(fill);
-      box.appendChild(meter);
-    }
-    const parts = {
-      logged: () => [say("Best set {set} on {day}", { set: setText(lift), day: shortDay(lift.best_date) })],
-      goal: () => [say("No sets logged yet")],
-      planned: () => [say("From your note, no sets logged yet")],
-      "in words": () => [say("Done on {day}, not saved as sets yet", { day: shortDay(lift.last_date) })],
-    }[lift.status]();
-    if (lift.goal) {
-      const gap = lift.goal - (lift.estimated_max || 0);
-      const goal = fmt(inUnit(lift.goal));
-      if (lift.estimated_max == null) parts.push(say("goal {goal}", { goal: weightText(lift.goal, 0) }));
-      else if (gap > 0) parts.push(say("{gap} to your {goal} goal", { gap: weightText(gap, 0), goal }));
-      else parts.push(say("your {goal} goal is reached", { goal }));
-    }
-    box.appendChild(el("div", "detail", parts.join(" · ")));
-    return box;
-  };
-
-  const following = data.training.next && data.training.next.day;
-  const groups = [["push", say("Push")], ["pull", say("Pull")], ["legs", say("Legs")], ["shoulders", say("Shoulders")], ["other", say("Other")]]
-    .map(([day, title]) => [day, title, data.lifts.filter((lift) => lift.day === day)])
-    .filter(([, , lifts]) => lifts.length);
-  $("lifts").replaceChildren(...groups.map(([day, title, lifts]) => {
-    const group = el("div", "gym-day");
-    group.id = `gym-${day}`;
-    const heading = el("h3");
-    const label = el("div", "", title);
-    if (day === following) label.appendChild(el("span", "tag", say("Next up")));
-    heading.appendChild(label);
-    const last = data.gym.last[day];
-    if (last) heading.appendChild(el("span", "", say("Last on {day}, {ago}", { day: shortDay(last), ago: daysAgo(last) })));
-    group.append(heading, ...lifts.map(drawLift));
-    return group;
-  }));
-  if (!groups.length) $("lifts").textContent = say("No sets yet. Say: \"Bench, three sets of eight at 135.\"");
 }
 
 function drawSources() {
@@ -1122,6 +962,7 @@ function replyInTurkish(name, result) {
     if (result.error) return say("Not logged. If it isn't in your food list, add the calories: Apple: 95");
     return say("Logged: {items}.", { items: result.data.logged.map((item) => `${item.text}, ${fmt(item.kcal)} kcal`).join("; ") });
   }
+  if (["log_event", "fix_entry", "training_plan", "exercise_setup"].includes(name)) return result.error ? say("That didn't work.") : say("Saved.");
   if (name === "move_entries") return result.error ? say("Nothing moved. Check the days and the time.") : say("Moved.");
   return result.error ? say("That didn't work.") : say("Removed.");
 }
@@ -1133,7 +974,9 @@ async function runTool(name, args, reply = $("log-reply")) {
     const result = await api("/api/tool", { method: "POST", body: JSON.stringify({ name, arguments: args }) });
     reply.textContent = turkish() ? replyInTurkish(name, result) : result.text;
     reply.classList.toggle("error", !!result.error);
+    if (!result.error) writing()?.classList.remove("editing");
     await load();
+    return !result.error;
   } catch (error) {
     reply.textContent = error.message === "token" ? say("The token stopped working.") : say("Couldn't reach the tracker ({error}).", { error: error.message });
     reply.classList.add("error");

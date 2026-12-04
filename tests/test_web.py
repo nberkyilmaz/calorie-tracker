@@ -9,7 +9,8 @@ from pathlib import Path
 from calories import lifts
 
 WEB = Path(__file__).resolve().parents[1] / "web"
-APP = (WEB / "app.js").read_text(encoding="utf-8")
+SCRIPTS = ("app.js", "gym.js", "notes.js")
+APP = "\n".join((WEB / name).read_text(encoding="utf-8") for name in SCRIPTS)
 LIST = (WEB / "tr.js").read_text(encoding="utf-8")
 STRING = r'"((?:[^"\\]|\\.)*)"'
 
@@ -56,6 +57,13 @@ class TurkishTest(unittest.TestCase):
         said = {unquote(sentence) for sentence in re.findall(r"\bsay\(\s*" + STRING, APP)}
         self.assertGreater(len(said), 60)
         self.assertEqual(said - set(turkish()), set())
+
+    def test_every_script_is_on_the_page_and_watched_for_a_new_version(self):
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        for name in (*SCRIPTS, "tr.js"):
+            self.assertIn(f'<script src="{name}"></script>', page)
+            self.assertIn(f'"/{name}"', APP)
+        self.assertEqual({path.name for path in WEB.glob("*.js")}, {*SCRIPTS, "tr.js"})
 
     def test_the_sentences_put_together_from_parts(self):
         for moved in ("same as", "down {change} from", "up {change} from"):
