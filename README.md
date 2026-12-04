@@ -61,6 +61,9 @@ flowchart LR
 - **More than one person.** Each has a token and a database of their own, so the token alone says
   whose log it is. A log can be in lb or kg, in English or Turkish, and leave out the gym, sleep or
   the end-of-day message; the model is then offered only the tools that person uses.
+- **A demo** (`scripts/demo.py`) writes ten weeks of a made-up person's log through the same tools and saves what the
+  dashboard would get. The page shows it at `/?demo`, or as a folder of files that needs no server. A test fails when
+  the app has moved on and the demo hasn't.
 - **The importer** (`parse.py`, `importer.py`, `checks.py`) reads the Markdown log a chat
   exports, checks it (every day adds up, the summary agrees with the detail, weekdays match
   dates, no entry under its own label) and turns it into rows. **The exporter** (`export.py`)
@@ -102,12 +105,13 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 312 tests
+python -m unittest discover -s tests -t .            # 319 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost
 python cli.py stdio                                  # the connector for a local MCP client
 python cli.py export                                 # the whole log as Markdown
+python scripts/demo.py --site demo-site              # the dashboard with a made-up log, as files for any web server
 ```
 
 Deploying your own (a D1 database, a secret, `wrangler deploy`, adding the connector) is

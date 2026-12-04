@@ -96,6 +96,10 @@ main {
     calc(88px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
 }
 
+.demo-bar { margin: 0; padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px; background: var(--ink); color: var(--surface); font-size: 13px; text-align: center; }
+.demo-bar a { color: inherit; }
+html.demo #download, html.demo #copy-link, html.demo #forget, html.demo #backed-up, html.demo #week-more, html.demo #checks-box { display: none !important; }
+
 /* The sections: a bar at the bottom of a phone, a row at the top of a computer. */
 [hidden] { display: none !important; }
 nav.tabs {

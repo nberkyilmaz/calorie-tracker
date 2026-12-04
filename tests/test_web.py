@@ -1,5 +1,6 @@
 """The dashboard's words: every sentence a Turkish speaker can see has its line in tr.js."""
 
+import importlib.util
 import json
 import re
 import unittest
@@ -15,7 +16,9 @@ LIST = (WEB / "tr.js").read_text(encoding="utf-8")
 STRING = r'"((?:[^"\\]|\\.)*)"'
 
 # Hidden from a Turkish speaker, or the same in both.
-ENGLISH_ONLY = {"In words", "Checks from the last import", "0", "90", "cm", "in", "."}
+ENGLISH_ONLY = {
+    "A demo. Sam and every number here are made up. In the real one you log by talking to Claude.", "How it works",  # the demo is in English
+    "In words", "Checks from the last import", "0", "90", "cm", "in", "."}
 
 
 def unquote(text):
@@ -64,6 +67,16 @@ class TurkishTest(unittest.TestCase):
             self.assertIn(f'<script src="{name}"></script>', page)
             self.assertIn(f'"/{name}"', APP)
         self.assertEqual({path.name for path in WEB.glob("*.js")}, {*SCRIPTS, "tr.js"})
+
+    def test_the_demo_is_what_the_app_says_now(self):
+        """A change to what the page gets has to reach the demo too: python scripts/demo.py"""
+        spec = importlib.util.spec_from_file_location("demo", WEB.parent / "scripts" / "demo.py")
+        demo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(demo)
+        written = json.loads((WEB / "demo.json").read_text(encoding="utf-8"))
+        self.assertEqual(written, json.loads(json.dumps(demo.build())))
+        self.assertEqual(written["protein"]["behind"], True)
+        self.assertGreater(len([lift for lift in written["lifts"] if len(lift.get("history", [])) > 5]), 8)
 
     def test_the_sentences_put_together_from_parts(self):
         for moved in ("same as", "down {change} from", "up {change} from"):

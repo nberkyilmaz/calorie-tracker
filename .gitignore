@@ -9,6 +9,7 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
+demo-site/
 .wrangler/
 .dev.vars
 

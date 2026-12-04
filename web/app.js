@@ -70,7 +70,29 @@ function readToken() {
   try { return localStorage.getItem(KEY); } catch (e) { return null; }
 }
 
-let token = readToken();
+// The same page with a made-up person's log: /?demo, or a copy of these files that is nothing else.
+const DEMO = document.documentElement.hasAttribute("data-demo") || new URLSearchParams(location.search).has("demo");
+let token = DEMO ? "demo" : readToken();
+if (DEMO) {
+  document.documentElement.classList.add("demo");
+  $("demo-bar").hidden = false;
+}
+
+// The demo's log ends on one day. It is moved by whole weeks, so that it looks recent and Mondays stay Mondays.
+async function demoPage() {
+  const response = await fetch("demo.json");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const page = await response.json();
+  const weeks = Math.max(0, Math.floor((Date.now() - new Date(`${page.today}T00:00:00`)) / 6048e5));
+  const moved = (value) => {
+    if (Array.isArray(value)) return value.map(moved);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, moved(inner)]));
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? addDays(value, weeks * 7) : value;
+  };
+  const shown = moved(page);
+  if (shown.plan.milestone) shown.plan.milestone.said = dayLabel(shown.plan.milestone.date, { month: "long", year: "numeric" });
+  return shown;
+}
 
 function showLogin(message) {
   $("dashboard").hidden = true;
@@ -100,6 +122,7 @@ $("refresh").addEventListener("click", () => refresh());
 // A home screen app stays open for days, so it has to notice two things by itself when it comes
 // back to the front: food logged by voice since, and a newer version of this page.
 async function pageVersion() {
+  if (DEMO) return null;
   const tags = await Promise.all(["/app.js", "/gym.js", "/weight.js", "/notes.js", "/tr.js", "/style.css"].map(async (path) => {
     const response = await fetch(path, { method: "HEAD", cache: "no-store" });
     return response.ok ? response.headers.get("etag") : null;
@@ -203,6 +226,7 @@ $("download").addEventListener("click", async () => {
 });
 
 async function api(path, options = {}) {
+  if (DEMO) return path === "/api/overview" ? demoPage() : { text: say("This is a demo, so nothing is saved."), data: {}, error: true };
   const response = await fetch(path, {
     ...options,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(options.headers || {}) },

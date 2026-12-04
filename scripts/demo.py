@@ -35,9 +35,9 @@ LABELS = [  # name, kcal, amount, unit, protein, fat, carbs, fibre
     ("Egg", 72, 1, "piece", 6.3, 4.8, 0.4, 0), ("Rye bread", 110, 1, "piece", 3.5, 0.8, 20, 3.5), ("Apple", 95, 1, "piece", 0.5, 0.3, 25, 4.4),
     ("Peanut butter", 600, 100, "g", 25, 50, 14, 6), ("Whey protein", 120, 1, "piece", 24, 1.5, 3, 0), ("Dark chocolate", 580, 100, "g", 8, 42, 36, 11),
 ]
-BREAKFASTS = [["Rolled oats, 60 g", "Skyr, plain, 200 g", "Apple, 1"], ["Egg, 3", "Rye bread, 2"], ["Skyr, plain, 250 g", "Apple, 1", "Peanut butter, 15 g"]]
-LUNCHES = [["Chicken breast, cooked, 180 g", "Basmati rice, cooked, 200 g"], ["Red lentil soup, 400 g", "Rye bread, 2"], ["Chicken breast, cooked, 150 g", "Rye bread, 2", "Apple, 1"]]
-DINNERS = [["Salmon fillet, baked, 170 g", "Basmati rice, cooked, 180 g"], ["Red lentil soup, 450 g", "Egg, 2"], ["Chicken breast, cooked, 200 g", "Basmati rice, cooked, 220 g"]]
+BREAKFASTS = [["Rolled oats, 80 g", "Skyr, plain, 200 g", "Apple, 1"], ["Egg, 3", "Rye bread, 2", "Peanut butter, 15 g"], ["Skyr, plain, 300 g", "Rolled oats, 50 g", "Peanut butter, 20 g"]]
+LUNCHES = [["Chicken breast, cooked, 200 g", "Basmati rice, cooked, 250 g"], ["Red lentil soup, 500 g", "Rye bread, 2", "Egg, 2"], ["Chicken breast, cooked, 180 g", "Rye bread, 3", "Apple, 1"]]
+DINNERS = [["Salmon fillet, baked, 190 g", "Basmati rice, cooked, 220 g"], ["Red lentil soup, 500 g", "Egg, 3", "Rye bread, 1"], ["Chicken breast, cooked, 220 g", "Basmati rice, cooked, 260 g"]]
 OUT = [("Ramen with pork belly", 820, 34, 33, 92, 5), ("Falafel plate", 760, 24, 36, 82, 14), ("Two slices of pizza", 640, 26, 24, 78, 4), ("Burrito, chicken", 780, 42, 27, 88, 11)]
 SPLIT = ["push", "pull", "legs", "upper body"]
 SESSIONS = {  # exercise, the weight to start from, what it grows by in a round, sets, reps
@@ -94,7 +94,7 @@ def build(seed: int = 7) -> dict:
             call("log_sleep", asleep=f"{bed // 60 % 24:02d}:{bed % 60:02d}", awake=f"{up // 60:02d}:{up % 60:02d}", feel=chance.choice([3, 3, 4, 4, 4, 5, 2]))
         meals = [(8, chance.choice(BREAKFASTS)), (13, chance.choice(LUNCHES)), (19, chance.choice(DINNERS))]
         if day == LAST:  # an evening with most of the calories used and protein still to go
-            meals = [(8, ["Rolled oats, 60 g", "Apple, 1", "Peanut butter, 15 g"]), (13, ["Red lentil soup, 400 g", "Rye bread, 2"])]
+            meals = [(8, ["Rolled oats, 80 g", "Apple, 1", "Peanut butter, 20 g"]), (13, ["Red lentil soup, 450 g", "Rye bread, 3"])]
         for hour, foods in meals:
             at(day, hour, chance.randint(0, 40))
             if hour == 19 and chance.random() < 0.16:
@@ -105,9 +105,9 @@ def build(seed: int = 7) -> dict:
         if day == LAST:
             at(day, 16, 10)
             call("log_food", items=[{"food": "Slice of carrot cake", "kcal": 430, "likely_kcal": 380, "protein_g": 5, "fat_g": 22, "carbs_g": 52, "fibre_g": 2}])
-        elif chance.random() < 0.6:
+        elif chance.random() < 0.75:
             at(day, 16, chance.randint(0, 50))
-            call("log_food", items=[{"food": chance.choice(["Whey protein, 1", "Skyr, plain, 200 g", "Dark chocolate, 25 g", "Apple, 1"])}])
+            call("log_food", items=[{"food": chance.choice(["Whey protein, 2", "Skyr, plain, 250 g", "Dark chocolate, 35 g", "Whey protein, 1"])}])
         if day.weekday() in (0, 1, 3, 5) and i not in (19, 20):
             kind = SPLIT[step % len(SPLIT)]
             step += 1
@@ -136,7 +136,7 @@ def build(seed: int = 7) -> dict:
             call("log_waist", waist=round(95.5 - i * 0.055, 1))
     at(LAST, 20)
     call("set_phase", kind="cut", goal_weight=174, start=first.isoformat())
-    call("set_phase", kind="maintain", kcal=2550, kcal_low=2450, kcal_high=2650, milestone_date="2026-07", milestone_name="Summer trip")
+    call("set_phase", kind="maintain", kcal=2550, kcal_low=2450, kcal_high=2650, milestone_date="2026-07", milestone_name="Half marathon")
     call("exercise_setup", exercise="bench press", next_weight=165, next_sets=3, next_reps=8)
     call("exercise_setup", exercise="squat", next_weight=205, next_sets=3, next_reps=6)
     page = asyncio.run(Tracker(store, lambda: now).overview())

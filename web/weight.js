@@ -74,15 +74,18 @@ function drawWeight() {
   for (const goal of near) {
     svg("line", { x1: m.left, x2: width - m.right, y1: y(goal.value), y2: y(goal.value), class: "goal-line" }, root);
     const when = goal.date ? say("{goal}, around {day}", { goal: weightText(goal.lb, 0), day: farDay(goal.date, "short") }) : goal.reached ? say("{goal}, reached", { goal: weightText(goal.lb, 0) }) : weightText(goal.lb, 0);
-    text(root, width - m.right, y(goal.value) - 6, when, "label", "end");
+    text(root, m.left + 4, y(goal.value) - 6, when, "label");
   }
 
+  // Dots that would run into each other get smaller: the line is what is read then.
+  const room = (width - m.left - m.right) / days;
+  const dot = room > 10 ? 4.5 : Math.max(2, room * 0.45);
+  for (const p of points) {
+    svg("circle", { cx: x(p.d), cy: y(p.value), r: dot, fill: css("--series-1"), stroke: css("--surface"), "stroke-width": room > 10 ? 2 : 0.75, "fill-opacity": room > 10 ? 1 : 0.75 }, root);
+  }
   const avg = points.filter((p) => rolling.has(p.d)).map((p) => [x(p.d), y(rolling.get(p.d))]);
   if (avg.length > 1) {
     svg("polyline", { points: avg.map((p) => p.join(",")).join(" "), fill: "none", stroke: css("--series-2"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, root);
-  }
-  for (const p of points) {
-    svg("circle", { cx: x(p.d), cy: y(p.value), r: 4.5, fill: css("--series-1"), stroke: css("--surface"), "stroke-width": 2 }, root);
   }
   const lastAvg = rolling.get(last.d);
   if (lastAvg != null) text(root, x(last.d) + 8, y(lastAvg) + 4, fmt1(lastAvg), "label");

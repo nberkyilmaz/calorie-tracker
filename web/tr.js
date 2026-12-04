@@ -72,6 +72,8 @@ window.TURKISH = {
   "Removed.": "Silindi.",
   "That didn't work.": "Olmadı.",
 
+  "This is a demo, so nothing is saved.": "Bu bir demo, hiçbir şey kaydedilmez.",
+
   // moving to another day
   "Move to another day": "Başka güne taşı",
   "What": "Ne",
