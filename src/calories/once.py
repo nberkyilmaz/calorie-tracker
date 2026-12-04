@@ -12,7 +12,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Sequence
 
-from .store import Statement, Store
+from .sessions import IS_GYM
+from .store import Statement, Store, Written
 
 Row = dict[str, Any]
 
@@ -38,9 +39,9 @@ class Once:
         self.known.clear()
         return await self.store.run(sql, params)
 
-    async def batch(self, statements: list[Statement]) -> None:
+    async def batch(self, statements: list[Statement]) -> list[Written]:
         self.known.clear()
-        await self.store.batch(statements)
+        return await self.store.batch(statements)
 
 
 async def warm(store: Store, queries: list[Statement]) -> None:
@@ -71,7 +72,7 @@ def workouts(today: date) -> Statement:
 
 
 SESSIONS: Statement = (
-    "SELECT * FROM workouts WHERE deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY date, id", ()
+    f"SELECT * FROM workouts WHERE deleted_at IS NULL AND {IS_GYM} ORDER BY date, id", ()
 )  # all of them: two months of a split with two leg days don't say which of the two is next
 MORNINGS: Statement = ("SELECT id, date, lb, kind, deleted_at FROM weigh_ins WHERE deleted_at IS NULL", ())
 SETS: Statement = ("SELECT id, date, exercise, sets, reps, weight_lb, set_list FROM lifts WHERE deleted_at IS NULL ORDER BY date, id", ())

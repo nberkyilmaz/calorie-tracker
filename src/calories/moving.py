@@ -11,7 +11,7 @@ from . import lifts, sessions
 from .clock import local_now
 from .service import Reply, Tracker, day_name
 from .sessions import Row
-from .sleep import clock
+from .sleep import clock, clock_or
 from .store import Statement
 
 DAY = 24 * 60
@@ -48,13 +48,11 @@ async def session_to(t: Tracker, workout: Row, sets: list[Row], to: date) -> lis
     if not there or there["id"] == workout["id"]:
         return [*statements, sessions.save(sessions.rewritten({**workout, "date": day}, own, sets, unit))]
     earlier, later = (there, workout) if workout["date"] > day else (workout, there)
-    names = [sessions.said(there, there_sets), sessions.said(workout, sets)]
-    lines = [*sessions.told(there["details"], there_sets), *sessions.told(workout["details"], sets)]
-    if all(names) and names[0] != names[1] and not own:
-        lines.append(names[1])  # only told in words, so the name is all there is of it
+    name, line = sessions.joined(sessions.said(workout, sets), sessions.said(there, there_sets))
+    lines = [*sessions.told(there["details"], there_sets), *sessions.told(workout["details"], sets), *([line] if line else [])]
     kcal = [w["kcal_estimate"] for w in (there, workout) if w["kcal_estimate"]]
     both = {
-        **there, "said": sessions.joined(names[1], names[0]), "details": "\n".join(dict.fromkeys(lines)) or None,
+        **there, "said": name, "details": "\n".join(dict.fromkeys(lines)) or None,
         "kcal_estimate": sum(kcal) or None, **sessions.times_joined(earlier, later),
     }
     every = sorted([*sessions.kept(there_sets), *own], key=lambda row: (row["date"], row["id"]))
@@ -87,8 +85,8 @@ def moment(row: Row, zone: str) -> int | None:
     logged = local_now(zone, datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")))
     ahead = (logged.date() - date.fromisoformat(row["date"])).days
     minutes = logged.hour * 60 + logged.minute
-    if row.get("time"):
-        minutes = int(row["time"][:2]) * 60 + int(row["time"][3:5])
+    if said := clock_or(row.get("time")):  # older rows can have it as it was said: '7:30', '9 pm'
+        minutes = int(said[:2]) * 60 + int(said[3:5])
         return minutes + DAY if ahead == 1 and minutes < SMALL_HOURS else minutes
     if ahead == 0:
         return minutes
@@ -127,11 +125,22 @@ async def _move_session(t: Tracker, start: date, end: date, names: tuple[str, st
     ]
     statements += dated("events", notes, end.isoformat())
     await t.store.batch(statements)
+    await _move_rest(t, start, end)
     after, _ = await sessions.on(t.store, end.isoformat())
     said = f"the gym session ({after['summary']}" + (f", {_count(len(sessions.kept(sets)), 'entry').replace('entrys', 'entries')}" if sessions.kept(sets) else "") + ")"
     if notes:
         said += f" and {_count(len(notes), 'training note')}"
     return Reply(f"Moved {said} from {names[0]} to {names[1]}.", {"from": start.isoformat(), "to": end.isoformat(), "session": f"x{after['id']}"})
+
+
+async def _move_rest(t: Tracker, start: date, end: date, only: set[int] | None = None) -> None:
+    """The other gym rows of a day from when it could have several. They join the same session."""
+    while True:
+        rows = await t.store.all(f"SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL AND {sessions.IS_GYM} ORDER BY id", (start.isoformat(),))
+        left = [row for row in rows if lifts.gym_parts(row["summary"]) and (only is None or row["id"] in only)]
+        if not left:
+            return
+        await t.store.batch(await session_to(t, left[0], [], end))
 
 
 async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str], after: int | None, before: int | None) -> Reply:
@@ -142,8 +151,11 @@ async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str
         (f"SELECT * FROM {table} WHERE date = ? AND deleted_at IS NULL ORDER BY {order.get(table, 'id')}", (start.isoformat(),)) for table in tables
     ])))
     when = {(table, row["id"]): moment(row, zone) for table, rows in found.items() for row in rows}
-    if after is not None and after < SMALL_HOURS and any(m is not None and m >= DAY for m in when.values()):
+    late = any(m is not None and m >= DAY for m in when.values())
+    if after is not None and after < SMALL_HOURS and late:
         after += DAY  # "after 1 am" on a day that ran past midnight is its end, not its start
+    if after is not None and before is not None and before <= after:
+        before += DAY  # from 23:00 to 02:00
 
     def inside(table: str, row: Row) -> bool:
         at = when[table, row["id"]]
@@ -152,7 +164,8 @@ async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str
     chosen = {table: [row for row in rows if inside(table, row)] for table, rows in found.items()}
     gym, sets = await sessions.on(t.store, start.isoformat())
     live = sessions.kept(sets)
-    chosen["workouts"] = [w for w in chosen["workouts"] if not gym or w["id"] != gym["id"]]
+    more = {w["id"] for w in chosen["workouts"] if lifts.gym_parts(w["summary"]) and gym and w["id"] != gym["id"]}
+    chosen["workouts"] = [w for w in chosen["workouts"] if w["id"] not in more and (not gym or w["id"] != gym["id"])]
     # The session goes along when all its sets do, or when it has none and was logged then.
     whole = bool(gym) and (len(chosen["lifts"]) == len(live) if live else inside("workouts", gym))
     unknown = sum(1 for (table, row_id), at in when.items() if at is None and not (whole and table in ("lifts", "workouts")))
@@ -184,9 +197,12 @@ async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str
         if chosen[table]:
             said.append(_count(len(chosen[table]), word))
     left = f" {_count(unknown, 'thing')} stayed, because the log doesn't know what time {'it was' if unknown == 1 else 'they were'}." if unknown else ""
-    if not statements:
+    if not statements and not more:
         return Reply(f"Nothing moved: nothing on {names[0]} was logged then.{left}", error=True)
     await t.store.batch(statements)
+    if more:
+        await _move_rest(t, start, end, more)
+        said.append(_count(len(more), "more gym session"))
     line = await t._day_line(end)
     return Reply(f"Moved {sessions.listed(said)} from {names[0]} to {names[1]}.{left} {line['text']}", {
         "from": start.isoformat(), "to": day, "moved": {table: len(rows) for table, rows in chosen.items()}, "session": whole, "day": line["data"],

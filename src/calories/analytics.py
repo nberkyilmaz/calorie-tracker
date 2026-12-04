@@ -582,7 +582,7 @@ LIFT_ALIASES = {
 
 def lift_name(text: str) -> str:
     """'Bench' -> 'bench press': one name per lift, so its history lines up."""
-    name = " ".join(text.lower().replace("the ", " ").split())
+    name = " ".join(text.lower().replace("the ", " ").replace(";", ",").split())  # a ; stands between sets in the details
     return LIFT_ALIASES.get(name, name)
 
 

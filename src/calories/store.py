@@ -12,6 +12,7 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"  # for databases that exist already; not in the Worker
 
 Statement = tuple[str, Sequence[Any]]
+Written = tuple[int, int | None]
 
 
 class Store(Protocol):
@@ -21,8 +22,8 @@ class Store(Protocol):
         """Run one statement; returns the new row's id for an INSERT."""
         ...
 
-    async def batch(self, statements: list[Statement]) -> None:
-        """Run several statements as one transaction."""
+    async def batch(self, statements: list[Statement]) -> list[Written]:
+        """Run several statements as one transaction; how many rows each changed, and the id of a new one."""
         ...
 
     async def many(self, queries: list[Statement]) -> list[list[dict[str, Any]]]:
@@ -42,12 +43,19 @@ def schema_statements(path: Path = SCHEMA_PATH) -> list[str]:
 
 
 def migrations_done() -> list[str]:
-    """What a database made from schema.sql tells wrangler: it has every migration's changes already."""
-    return [
+    """What a database made from schema.sql tells wrangler: it has a migration's changes already. Run on a database from
+    before, which schema.sql adds no columns to, it says nothing, and the migration still comes."""
+    out = [
         "CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, "
         "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)",
-        *(f"INSERT OR IGNORE INTO d1_migrations (name) VALUES ('{path.name}')" for path in sorted(MIGRATIONS.glob("*.sql"))),
     ]
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        there = [
+            f"EXISTS (SELECT 1 FROM pragma_table_info('{words[2]}') WHERE name = '{words[5]}')"
+            for words in (statement.split() for statement in schema_statements(path)) if words[:2] == ["ALTER", "TABLE"]
+        ]
+        out.append(f"INSERT OR IGNORE INTO d1_migrations (name) SELECT '{path.name}' WHERE {' AND '.join(there) or '1'}")
+    return out
 
 
 def literal(value: Any) -> str:

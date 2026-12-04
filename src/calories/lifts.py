@@ -221,11 +221,12 @@ def gym_parts(summary: str) -> list[str]:
 
 
 @lru_cache(maxsize=1024)
-def without_exercises(text: str) -> str:
-    """Plain text with the exercises it names taken out."""
+def without_exercises(text: str, only: frozenset[str] | None = None) -> str:
+    """Plain text with the exercises it names taken out, or `only` some of them."""
     text = plain(text)
-    for pattern, _ in _COMPILED:
-        text = pattern.sub(" ", text)
+    for pattern, exercise in _COMPILED:
+        if only is None or exercise.name in only:
+            text = pattern.sub(" ", text)
     return text
 
 

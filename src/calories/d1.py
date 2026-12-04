@@ -12,7 +12,7 @@ from typing import Any, Sequence
 import js  # the Worker's JavaScript globals (Pyodide)
 from pyodide.ffi import to_js
 
-from .store import Statement
+from .store import Statement, Written
 
 _NULL = js.JSON.parse("null")
 
@@ -43,9 +43,11 @@ class D1Store:
         result = await self._prepare(sql, params).run()
         return result.meta.last_row_id
 
-    async def batch(self, statements: list[Statement]) -> None:
-        if statements:
-            await self.database.batch(to_js([self._prepare(sql, params) for sql, params in statements]))
+    async def batch(self, statements: list[Statement]) -> list[Written]:
+        if not statements:
+            return []
+        results = await self.database.batch(to_js([self._prepare(sql, params) for sql, params in statements]))
+        return [(int(result.meta.changes), result.meta.last_row_id) for result in results]
 
     async def many(self, queries: list[Statement]) -> list[list[dict[str, Any]]]:
         """D1 runs a batch in one round trip, which is most of what a request costs."""
