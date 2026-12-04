@@ -69,3 +69,7 @@ taking someone out is deleting a database.
 "pull-up" are the same lift, with one best set and one history, and the name decides push, pull or legs.
 The model is asked for the English gym name; the server also knows the common Turkish ones, for when
 it passes on what it heard. The page turns the name back into Turkish.
+
+**D18. No target is a target too.** A new log used to count against a made-up 2,000 until the owner chose
+a number. Someone who doesn't know theirs would eat to it. Now only totals are said and shown until there
+is a target, and the log works out what they burn, which is where a good one comes from.

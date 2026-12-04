@@ -24,6 +24,7 @@ window.TURKISH = {
   // today
   "of {target} kcal · {left} left": "/ {target} kcal · {left} kaldı",
   "of {target} kcal · {over} over": "/ {target} kcal · {over} fazla",
+  "kcal · no target yet": "kcal · henüz hedef yok",
   "Likely about {low}; the total uses the rounded-up numbers.": "Gerçeği yaklaşık {low}; toplamda yukarı yuvarlanmış sayılar kullanılır.",
   "Likely {low} to {high}; the total uses the rounded-up numbers.": "Gerçeği {low} ile {high} arası; toplamda yukarı yuvarlanmış sayılar kullanılır.",
   "Estimates are rounded up; exercise is not eaten back.": "Tahminler yukarı yuvarlanır; egzersiz kalorisi geri eklenmez.",
@@ -59,6 +60,7 @@ window.TURKISH = {
   "That didn't work.": "Olmadı.",
 
   // the week
+  "Daily averages.": "Günlük ortalamalar.",
   "Daily averages. Target {kcal} kcal.": "Günlük ortalamalar. Hedef {kcal} kcal.",
   "Daily averages. Target {kcal} kcal and {low} to {high} g of protein.": "Günlük ortalamalar. Hedef {kcal} kcal ve {low}–{high} g protein.",
   "This week": "Bu hafta",
@@ -206,6 +208,8 @@ window.TURKISH = {
   "Calories since {day}": "{day} gününden beri kalori",
   "{n} day logged, averaging {average} against {target}.": "{n} gün eklendi, ortalama {average}, hedef {target}.",
   "{n} days logged, averaging {average} against {target}.": "{n} gün eklendi, ortalama {average}, hedef {target}.",
+  "{n} day logged, averaging {average}.": "{n} gün eklendi, ortalama {average}.",
+  "{n} days logged, averaging {average}.": "{n} gün eklendi, ortalama {average}.",
   "Nothing logged in the last four weeks.": "Son dört haftada bir şey eklenmedi.",
   "Logged (estimates rounded up)": "Eklenen (tahminler yukarı yuvarlanır)",
   "Likely range": "Gerçek aralık",
@@ -213,6 +217,7 @@ window.TURKISH = {
   "Logged": "Eklenen",
   "Likely": "Gerçek",
   "Protein (g)": "Protein (g)",
+  "Calories per day": "Günlük kalori",
   "Calories per day against the target": "Hedefe göre günlük kalori",
   "logged": "eklenen",
   "likely": "gerçek",

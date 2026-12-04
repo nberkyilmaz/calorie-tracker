@@ -81,7 +81,7 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 200 tests
+python -m unittest discover -s tests -t .            # 203 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost

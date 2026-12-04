@@ -46,6 +46,7 @@ function translatePage() {
 // Weights come in lb, as they are stored.
 const unit = () => (data?.targets.unit === "kg" ? "kg" : "lb");
 const inUnit = (lb) => (unit() === "kg" ? lb / 2.20462 : lb);
+const dailyTarget = () => (data.targets.chosen ? data.targets.kcal : null); // not everyone has one
 const weightText = (lb, digits = 1) => `${digits ? fmt1(inUnit(lb)) : fmt(inUnit(lb))} ${unit()}`;
 // On the bar: 62.5 kg, but 60 kg and not 60.0.
 const loadText = (lb) => `${inUnit(lb).toLocaleString(locale(), { maximumFractionDigits: unit() === "kg" ? 2 : 1 })} ${unit()}`;
@@ -391,20 +392,24 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 
 function render() {
   const today = data.days.find((d) => d.date === data.today) || { kcal: 0, entries: 0 };
-  const target = data.targets.kcal;
+  const target = dailyTarget();
   $("when").textContent = dayLabel(data.today, { weekday: "long", month: "long", day: "numeric" });
   $("updated").textContent = say("Updated {time}", { time: new Date().toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" }) });
 
   $("today-kcal").textContent = fmt(today.kcal);
   const left = target - today.kcal;
-  $("today-of").textContent = left >= 0
+  if (!target) $("today-of").textContent = say("kcal · no target yet");
+  else $("today-of").textContent = left >= 0
     ? say("of {target} kcal · {left} left", { target: fmt(target), left: fmt(left) })
     : say("of {target} kcal · {over} over", { target: fmt(target), over: fmt(-left) });
   const meter = $("today-meter");
-  meter.classList.toggle("over", left < 0);
-  meter.firstElementChild.style.width = `${Math.min(100, (today.kcal / target) * 100)}%`;
-  meter.setAttribute("aria-valuenow", today.kcal);
-  meter.setAttribute("aria-valuemax", target);
+  meter.hidden = !target;
+  if (target) {
+    meter.classList.toggle("over", left < 0);
+    meter.firstElementChild.style.width = `${Math.min(100, (today.kcal / target) * 100)}%`;
+    meter.setAttribute("aria-valuenow", today.kcal);
+    meter.setAttribute("aria-valuemax", target);
+  }
   const likely = { low: fmt(today.likely_low), high: fmt(today.likely_high) };
   if (today.likely_low != null && (today.likely_low !== today.kcal || today.likely_high !== today.kcal)) {
     $("today-note").textContent = likely.low === likely.high
@@ -518,7 +523,8 @@ function drawWeek() {
   const grams = (n) => (n == null ? "–" : `${fmt(n)} g`);
   const change = (n) => (n == null ? "–" : `${n < 0 ? "−" : "+"}${weightText(Math.abs(n))}`);
   const aims = { kcal: fmt(t.kcal), low: fmt(t.protein_low), high: fmt(t.protein_high) };
-  $("week-sub").textContent = t.protein_low
+  if (!t.chosen) $("week-sub").textContent = say("Daily averages.");
+  else $("week-sub").textContent = t.protein_low
     ? say("Daily averages. Target {kcal} kcal and {low} to {high} g of protein.", aims)
     : say("Daily averages. Target {kcal} kcal.", aims);
   const rows = [
@@ -548,7 +554,7 @@ function drawWeek() {
   }
 
   $("week-notice").replaceChildren();
-  if (now.stalled === true) {
+  if (now.stalled === true && t.chosen) {
     const notice = document.createElement("p");
     notice.className = "notice";
     notice.textContent = say("No drop in the weekly average for two weeks: by your rule, trim 100 to 200 kcal.");
@@ -913,7 +919,7 @@ function drawWeight() {
 function drawCalories() {
   const container = $("kcal-chart");
   container.replaceChildren();
-  const target = data.targets.kcal;
+  const target = dailyTarget();
   const byDay = new Map(data.days.map((d) => [d.date, d]));
   const firstLogged = data.days.find((d) => d.entries)?.date || data.today;
   const monthAgo = addDays(data.today, -27);
@@ -928,11 +934,12 @@ function drawCalories() {
   const avg = logged.length ? logged.reduce((s, d) => s + byDay.get(d).kcal, 0) / logged.length : null;
   const averages = { n: logged.length, average: fmt(avg), target: fmt(target) };
   if (!logged.length) $("kcal-sub").textContent = say("Nothing logged in the last four weeks.");
+  else if (!target) $("kcal-sub").textContent = logged.length === 1 ? say("{n} day logged, averaging {average}.", averages) : say("{n} days logged, averaging {average}.", averages);
   else if (logged.length === 1) $("kcal-sub").textContent = say("{n} day logged, averaging {average} against {target}.", averages);
   else $("kcal-sub").textContent = say("{n} days logged, averaging {average} against {target}.", averages);
   legend($("kcal-legend"), [
     ["swatch", css("--series-1"), say("Logged (estimates rounded up)")], ["tick", null, say("Likely range")],
-    ["line", css("--ink-2"), say("Target {kcal}", { kcal: fmt(target) })],
+    ...(target ? [["line", css("--ink-2"), say("Target {kcal}", { kcal: fmt(target) })]] : []),
   ]);
   table($("kcal-table"), [[say("Date"), false], [say("Logged"), true], [say("Likely"), true], [say("Protein (g)"), true]],
     logged.map((d) => {
@@ -943,13 +950,13 @@ function drawCalories() {
   const width = Math.max(280, container.clientWidth);
   const height = 220;
   const m = { left: 40, right: 12, top: 16, bottom: 24 };
-  const max = Math.max(target * 1.2, ...logged.map((d) => byDay.get(d).kcal));
+  const max = Math.max(target ? target * 1.2 : 1000, ...logged.map((d) => byDay.get(d).kcal));
   const ticks = niceTicks(0, max, 4);
-  const top = ticks[ticks.length - 1];
+  const top = Math.max(max, ticks[ticks.length - 1]); // the last tick can be below the highest day
   const band = (width - m.left - m.right) / days.length;
   const barW = Math.min(24, Math.max(3, band - 2));
   const y = (v) => m.top + (1 - v / top) * (height - m.top - m.bottom);
-  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": say("Calories per day against the target") }, container);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": target ? say("Calories per day against the target") : say("Calories per day") }, container);
   for (const tick of ticks) {
     svg("line", { x1: m.left, x2: width - m.right, y1: y(tick), y2: y(tick), class: tick === 0 ? "base-line" : "grid-line" }, root);
     text(root, m.left - 6, y(tick) + 4, turkish() ? fmt(tick) : tick >= 1000 ? `${tick / 1000}K` : String(tick), "axis-label", "end");
@@ -989,7 +996,7 @@ function drawCalories() {
     hit.addEventListener("blur", hide);
   });
   // The target, drawn last so it reads over the bars. Its label is in the legend, clear of them.
-  svg("line", { x1: m.left, x2: width - m.right, y1: y(target), y2: y(target), class: "ref-line" }, root);
+  if (target) svg("line", { x1: m.left, x2: width - m.right, y1: y(target), y2: y(target), class: "ref-line" }, root);
 }
 
 // --- logging from the page --------------------------------------------------------

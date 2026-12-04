@@ -280,9 +280,12 @@ class Tracker:
             totals = await self.totals_between(when, when)
         total = totals.get(when, DayTotal(when))
         today = await self.today()
-        left = targets.kcal - total.kcal
-        text = f"{day_name(when, today)}: {kcal_text(total.kcal)} of {kcal_text(targets.kcal)}, "
-        text += f"{kcal_text(left)} left." if left >= 0 else f"{kcal_text(-left)} over."
+        left = targets.kcal - total.kcal if targets.chosen else None
+        text = f"{day_name(when, today)}: {kcal_text(total.kcal)}"
+        if left is None:
+            text += " kcal."
+        else:
+            text += f" of {kcal_text(targets.kcal)}, " + (f"{kcal_text(left)} left." if left >= 0 else f"{kcal_text(-left)} over.")
         if total.protein_g is not None:
             text += f" Protein {round(total.protein_g)} g"
             if targets.protein_low:
@@ -295,7 +298,7 @@ class Tracker:
             "data": {
                 "date": when.isoformat(),
                 "kcal": total.kcal,
-                "target": targets.kcal,
+                "target": targets.kcal if targets.chosen else None,
                 "left": left,
                 "likely_low": total.likely_low,
                 "likely_high": total.likely_high,
@@ -926,6 +929,8 @@ class Tracker:
         today = await self.today()
         targets = await self.targets()
         total = (await self.totals_between(today, today)).get(today, DayTotal(today))
+        if kcal_left is None and not targets.chosen:
+            return Reply("There is no daily target, so nothing is left or over. Give kcal_left: how much the meal may have.", error=True)
         left = kcal_left if kcal_left is not None else targets.kcal - total.kcal
         if protein_short is None:
             protein_short = max(0.0, (targets.protein_low or 0) - (total.protein_g or 0))
@@ -966,7 +971,8 @@ class Tracker:
 
     async def set_targets(self, target_kcal: int | None = None, protein_low: float | None = None,
                           protein_high: float | None = None, goal_kg: float | None = None,
-                          timezone_name: str | None = None, gym_days: int | None = None, unit: str | None = None) -> Reply:
+                          timezone_name: str | None = None, gym_days: int | None = None, unit: str | None = None,
+                          clear: list[str] | None = None) -> Reply:
         changes: dict[str, str] = {}
         if unit:
             changes["unit"] = "kg" if unit.lower().startswith("k") else "lb"
@@ -981,16 +987,24 @@ class Tracker:
             changes["goal_kg"] = f"{goal_kg:g}"
         if timezone_name:
             changes["timezone"] = zone_name(timezone_name)
-        if not changes:
+        gone = [name for name in CLEARABLE if name in (clear or []) and CLEARABLE[name] not in changes]
+        if not changes and not gone:
             return Reply("Nothing to change.", error=True)
-        await self.save_settings(changes)
-        return Reply("Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items()) + ".", changes)
+        if gone:
+            await self.store.batch([("DELETE FROM settings WHERE key = ?", (CLEARABLE[name],)) for name in gone])
+            self._settings = None
+        if changes:
+            await self.save_settings(changes)
+        said = ["Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items()) + "."] if changes else []
+        if gone:
+            said.append(f"Cleared: {', '.join(name.replace('_', ' ') for name in gone)}.")
+        return Reply(" ".join(said), {**changes, **{CLEARABLE[name]: None for name in gone}})
 
     async def about(self) -> Reply:
         rules = await self.store.all("SELECT text FROM rules ORDER BY id")
         profile = await self.store.all("SELECT key, value FROM profile ORDER BY id")
         targets = await self.targets()
-        lines = [f"Target {targets.kcal:,} kcal a day."]
+        lines = [f"Target {targets.kcal:,} kcal a day." if targets.chosen else "No daily target yet."]
         if targets.protein_low:
             lines.append(f"Protein {targets.protein_low:g} to {targets.protein_high or targets.protein_low:g} g.")
         if targets.goal_kg:
@@ -1014,7 +1028,7 @@ class Tracker:
             "by voice, so keep answers short and speakable. Log every food the owner mentions with log_food, one item per "
             "food, as they said it. If they give grams or a count of something in their food list, leave kcal out and the "
             "label is used. When you estimate, round up, and give protein, fat, carbs and fibre too when you can. "
-            "After logging, tell them the running total and what is left (log_food returns it). "
+            f"After logging, tell them the running total{' and what is left' if targets.chosen else ''} (log_food returns it). "
         )
         if gym:
             text += (
@@ -1034,8 +1048,9 @@ class Tracker:
             text += f"The daily target is {targets.kcal:,} kcal."
         else:
             text += (
-                f"The owner hasn't chosen a daily target yet, so {targets.kcal:,} kcal is only a placeholder: in the first "
-                "conversation, ask for their target and their goal weight and save both with set_targets."
+                "The owner has no daily target yet, and that is fine: don't keep asking for one and don't make one up. After about "
+                "two weeks of food and morning weigh-ins, progress says what they really burn a day, a good number to choose one "
+                "from. When they name a target or a goal weight, save it with set_targets."
             )
         if targets.unit == "kg":
             text += " Say weights in kg, on the scale and in the gym." if gym else " Say body weights in kg."
@@ -1118,6 +1133,9 @@ class Tracker:
 
 
 LANGUAGES = {"tr": "Turkish"}
+
+# Targets a person can go without, and the setting each one is.
+CLEARABLE = {"calories": "target_kcal", "protein": "protein_target_g", "goal_weight": "goal_kg"}
 
 
 def describe_food(food: Food, language: str | None = None) -> str:
@@ -1216,7 +1234,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
         parts.append(
             f"{week.logged_days} day{'s' if week.logged_days != 1 else ''} logged, averaging {kcal_text(week.avg_kcal)}"
             + (f", likely about {kcal_text(week.avg_likely)}" if week.avg_likely and abs(week.avg_likely - week.avg_kcal) >= 25 else "")
-            + f" against {kcal_text(targets.kcal)}."
+            + (f" against {kcal_text(targets.kcal)}." if targets.chosen else ".")
         )
         if week.over_target:
             parts.append(f"Over target on {len(week.over_target)}: " + ", ".join(f"{d:%a}" for d in week.over_target) + ".")
@@ -1240,7 +1258,9 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
         if week.change is not None:
             line += f", {'down' if week.change < 0 else 'up'} {targets.weight_number(abs(week.change))} from the week before"
         parts.append(line + ".")
-    if week.stalled is True:
+    if not targets.chosen:
+        pass  # the two-week rule is about the target
+    elif week.stalled is True:
         parts.append("The average hasn't dropped in two weeks: by the rule, trim 100 to 200 kcal.")
     elif week.stalled is False:
         parts.append("Lower than two weeks ago, so the target stays.")

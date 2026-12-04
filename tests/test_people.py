@@ -92,7 +92,8 @@ class FoodAndWeightOnlyTest(unittest.TestCase):
         text = run(self.tracker.instructions())
         self.assertIn("always answer in Turkish", text)
         self.assertIn("Say body weights in kg.", text)
-        self.assertIn("hasn't chosen a daily target yet", text)
+        self.assertIn("has no daily target yet", text)
+        self.assertNotIn("what is left", text)
         for word in ("gym", "log_lifts", "log_sleep", "night"):
             self.assertNotIn(word, text)
         self.call("set_targets", target_kcal=1900, goal_kg=80)
@@ -131,6 +132,42 @@ class FoodAndWeightOnlyTest(unittest.TestCase):
     def test_istanbul(self):
         self.assertEqual({zone_name(z) for z in ("Istanbul", "İstanbul", "Türkiye")}, {"Europe/Istanbul"})
         self.assertEqual(local_now("Europe/Istanbul", NOW).hour, 22)
+
+
+class NoTargetTest(unittest.TestCase):
+    def setUp(self):
+        self.tracker = Tracker(person(), lambda: NOW)
+
+    def call(self, name, /, **arguments):
+        return run(tools.call(self.tracker, name, arguments))
+
+    def test_only_totals_without_a_target(self):
+        for day in ("2026-03-02", "2026-03-03", "2026-03-05"):
+            reply = self.call("log_food", items=[{"food": "Soup", "kcal": 2400, "protein_g": 20}], date=day)
+        self.assertTrue(reply.text.endswith("Today: 2,400 kcal. Protein 20 g."), reply.text)
+        self.assertIsNone(self.call("day_summary").data["left"])
+        for name in ("day_summary", "weekly_review", "about_me"):
+            text = self.call(name).text
+            for word in ("2,000", "left", "over", "under", "against"):
+                self.assertNotIn(word, text.lower(), name)
+        self.assertIn("2,400 kcal", run(self.tracker.evening_note()).text)
+
+    def test_what_fits_needs_a_number_then(self):
+        self.call("save_food", name="Yoghurt", kcal=60, amount=100, unit="g", protein_g=10)
+        self.assertTrue(self.call("what_fits").error)
+        self.assertIn("Yoghurt", self.call("what_fits", kcal_left=300).text)
+
+    def test_a_target_can_be_taken_away_again(self):
+        self.call("set_targets", target_kcal=1900, goal_kg=84, protein_low=100, protein_high=120)
+        self.assertIn("of 1,900", self.call("day_summary").text)
+        self.assertEqual(self.call("set_targets", clear=["calories", "goal_weight"]).text, "Cleared: calories, goal weight.")
+        targets = run(self.tracker.targets())
+        self.assertEqual((targets.chosen, targets.goal_kg, targets.protein_low), (False, None, 100))
+        self.assertEqual(self.call("set_targets", clear="protein", gym_days=4).text, "Saved: gym days 4. Cleared: protein.")
+        self.assertTrue(self.call("set_targets", clear=["everything"]).error)
+        # A new number wins over clearing the old one.
+        self.call("set_targets", clear=["calories"], target_kcal=1800)
+        self.assertEqual(run(self.tracker.targets()).kcal, 1800)
 
 
 class GymInTurkishTest(unittest.TestCase):

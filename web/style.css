@@ -206,6 +206,7 @@ input[type="text"], input[type="password"], input[type="search"] {
 .meter > span { display: block; height: 100%; border-radius: 999px; background: var(--series-1); }
 .meter.over > span { background: var(--bad); }
 .meter-note { font-size: 13px; color: var(--ink-2); }
+.meter[hidden] + .meter-note { margin-top: 8px; }
 
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 @media (min-width: 560px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

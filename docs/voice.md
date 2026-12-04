@@ -28,7 +28,7 @@ and fibre when it can, and never eat exercise back.
 | `weekly_review` | "How was my week?" | Includes the two-week rule: no drop in the weekly average means trim 100 to 200. |
 | `progress` | "How's my weight going?" | Trend, rate, goal date, and real maintenance after two weeks of logs. |
 | `friend_message` | "The message for my friend" | Your exact format. Ask for the Spanish list and the model translates. |
-| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" / "Show my weight in kilos" | Time zones by city. |
+| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" / "Show my weight in kilos" / "Take my target away" | Time zones by city. Without a daily target, the day's total is said and shown alone; after about two weeks `progress` says what you burn, to choose one from. |
 | `about_me` | (the model calls it at the start) | Rules, profile, targets, saved meals. |
 
 ## Weighing with bones

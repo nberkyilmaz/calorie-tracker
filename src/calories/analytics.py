@@ -41,7 +41,7 @@ class Targets:
     zone: str = DEFAULT_ZONE
     friend_format: str = DEFAULT_FRIEND_FORMAT
     limits: list[dict] = field(default_factory=list)
-    chosen: bool = False  # the target was set on purpose, and isn't the default
+    chosen: bool = False  # there is a daily target; without one, only totals are said and shown
     unit: str = "lb"  # what weights are said and shown in, on the scale and in the gym; they are stored in lb
     language: str | None = None  # what the owner speaks, when it isn't English: "tr"
     extras: list[str] = field(default_factory=lambda: list(EXTRAS))
@@ -337,8 +337,9 @@ def week_review(
     if days:
         week.avg_kcal = sum(t.kcal for t in days) / len(days)
         week.avg_likely = sum(t.likely_mid for t in days) / len(days)
-        week.over_target = [t.date for t in days if t.kcal > targets.kcal]
-        week.far_under = [t.date for t in days if t.likely_high < targets.kcal - FAR_UNDER]
+        if targets.chosen:
+            week.over_target = [t.date for t in days if t.kcal > targets.kcal]
+            week.far_under = [t.date for t in days if t.likely_high < targets.kcal - FAR_UNDER]
         with_protein = [t for t in days if t.protein_g is not None]
         week.protein_days = len(with_protein)
         if with_protein:

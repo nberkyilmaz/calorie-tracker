@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 from . import corrections
 from .analytics import Targets
 from .lifts import classify, is_assisted
-from .service import Reply, Tracker
+from .service import CLEARABLE, Reply, Tracker
 
 DATE = {"type": "string", "description": "YYYY-MM-DD, 'today' or 'yesterday'. Leave out for today."}
 NUMBER = {"type": "number"}
@@ -402,7 +402,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Change targets",
         "description": (
             "Change the daily calorie target, the protein range, the goal weight, the gym days a week, the unit for "
-            "weights or the time zone (a city works: 'Calgary')."
+            "weights or the time zone (a city works: 'Calgary'). To go without a target, or to start over, name it in clear."
         ),
         "inputSchema": {
             "type": "object",
@@ -414,6 +414,9 @@ TOOLS: list[dict[str, Any]] = [
                 "gym_days": {"type": "integer", "description": "How many gym days a week to aim for."},
                 "unit": {"type": "string", "enum": ["lb", "kg"]},
                 "timezone": {"type": "string"},
+                "clear": {
+                    "type": "array", "items": {"type": "string", "enum": list(CLEARABLE)}, "description": "Targets to remove.",
+                },
             },
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
@@ -586,6 +589,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
         int(_number(a, "target_kcal")) if a.get("target_kcal") is not None else None,
         _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
         int(_number(a, "gym_days")) if a.get("gym_days") is not None else None, a.get("unit"),
+        [a["clear"]] if isinstance(a.get("clear"), str) else a.get("clear"),
     ),
     "about_me": lambda t, a: t.about(),
 }
