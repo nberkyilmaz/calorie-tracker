@@ -396,7 +396,7 @@ class Tracker:
             parts.append("Exercise: " + "; ".join(number("x", w) + w["summary"] for w in workouts) + " (not eaten back).")
         if detail and sets:
             parts.append("Sets: " + "; ".join(
-                number("g", s) + lifts.set_line(s["exercise"], s["sets"], s["reps"], s["weight_lb"]) for s in sets
+                number("g", s) + lifts.set_line(s["exercise"], s["sets"], s["reps"], s["weight_lb"], targets.unit) for s in sets
             ) + ".")
         if detail and notes:
             parts.append("Notes: " + "; ".join(number("n", n) + n["text"].rstrip(".") for n in notes) + ".")
@@ -595,11 +595,12 @@ class Tracker:
     async def log_workout(self, summary: str, kcal_estimate: int | None = None, details: str | None = None,
                           day: str | None = None) -> Reply:
         when = await self.day(day)
+        summary = lifts.gym_summary(summary)
         new_id = await self.store.run(
             "INSERT INTO workouts (date, summary, kcal_estimate, details, source) VALUES (?, ?, ?, ?, 'voice')",
-            (when.isoformat(), summary.strip(), kcal_estimate, details),
+            (when.isoformat(), summary, kcal_estimate, details),
         )
-        text = f"Logged {summary.strip()}"
+        text = f"Logged {summary}"
         if kcal_estimate:
             text += f", about {kcal_estimate} kcal"
         text += ". Not eaten back: the food target stays the same."
@@ -651,13 +652,14 @@ class Tracker:
 
     async def lift_goals(self) -> dict[str, float]:
         try:
-            return {analytics.lift_name(k): float(v) for k, v in json.loads((await self.settings()).get("lift_goals") or "{}").items()}
+            return {lifts.exercise_name(k): float(v) for k, v in json.loads((await self.settings()).get("lift_goals") or "{}").items()}
         except (ValueError, AttributeError):
             return {}
 
     async def log_lifts(self, items: list[dict[str, Any]], day: str | None = None) -> Reply:
         when = await self.day(day)
-        names = [analytics.lift_name(str(item.get("exercise") or "")) for item in items]
+        targets = await self.targets()
+        names = [lifts.exercise_name(str(item.get("exercise") or "")) for item in items]
         if not items or not all(names):
             return Reply("Each lift needs an exercise, reps and a weight.", error=True)
         history = await self.store.all(
@@ -676,29 +678,30 @@ class Tracker:
         statements, said, lines = [], [], []
         for item, name in zip(items, names):
             weight = float(item["weight"])
-            lb = weight * analytics.LB_PER_KG if str(item.get("unit") or "lb").lower().startswith("kg") else weight
+            lb = round(analytics.pounds(weight, item.get("unit") or targets.unit), 2)
             reps, sets = int(item["reps"]), int(item.get("sets") or 1)
             statements.append((
                 "INSERT INTO lifts (date, exercise, sets, reps, weight_lb, note, source) VALUES (?, ?, ?, ?, ?, ?, 'voice')",
-                (when.isoformat(), name, sets, reps, round(lb, 1), item.get("note")),
+                (when.isoformat(), name, sets, reps, lb, item.get("note")),
             ))
-            line = lifts.set_line(name, sets, reps, round(lb, 1))
+            line = lifts.set_line(name, sets, reps, lb, targets.unit)
             lines.append(line)
             estimate = lifts.set_max(name, lb, reps)
-            text = line + (f", estimated max {estimate:.0f}" if estimate else "")
+            text = line + (f", estimated max {targets.whole(estimate)}" if estimate else "")
             value = lifts.strength(name, lb, reps)
             if name in best and value > best[name]:
                 was = lifts.set_max(name, *top[name])
-                text += f", a new best (was {f'{was:.0f}' if was else lifts.describe_set(name, *top[name])})"
+                text += f", a new best (was {targets.whole(was) if was else lifts.describe_set(name, *top[name], targets.unit)})"
             if name not in best or value > best[name]:
                 best[name], top[name] = value, (lb, reps)
             if name in goals and (reached := lifts.set_max(name, *top[name])):
                 gap = goals[name] - reached
-                text += f"; {gap:.0f} lb from {goals[name]:g}" if gap > 0 else f"; past the {goals[name]:g} goal"
+                goal = targets.load(goals[name]).split()[0]
+                text += f"; {targets.whole(gap)} {targets.unit} from {goal}" if gap > 0 else f"; past the {goal} goal"
             said.append(text)
         statements.append(await self.gym_session(when, names, lines))
         await self.store.batch(statements)
-        return Reply("Logged " + "; ".join(said) + ".", {"date": when.isoformat(), "lifts": lines})
+        return Reply("Logged " + "; ".join(said) + ". " + lifts.sorted_under(names), {"date": when.isoformat(), "lifts": lines})
 
     async def gym_session(self, when: date, names: list[str], lines: list[str]) -> tuple[str, tuple]:
         """The day's gym workout, with these sets added to its details (or a new one for them)."""
@@ -726,12 +729,13 @@ class Tracker:
             ("SELECT date, text FROM events WHERE deleted_at IS NULL AND date >= ? ORDER BY date, id",
              ((today - timedelta(days=60)).isoformat(),)),
         ])
-        gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events))
-        goal = (await self.targets()).gym_days
-        return {**gym, "training": lifts.training_week(workouts, sets, gym["last"], today, goal)}
+        targets = await self.targets()
+        gym = lifts.build(sets, await self.lift_goals(), workouts, lifts.training_notes(events), targets.unit)
+        return {**gym, "training": lifts.training_week(workouts, sets, gym["last"], today, targets.gym_days)}
 
     async def lift_progress(self, exercise: str | None = None, day: str | None = None) -> Reply:
         gym = await self.gym()
+        targets = await self.targets()
         found = gym["lifts"]
         opening = ""
         if day == "next" and not exercise:
@@ -747,7 +751,7 @@ class Tracker:
                 opening += ", not done yet"
             opening += f". This week: {this_week['gym_days']} of {training['goal']} gym days. "
         if exercise:
-            wanted = analytics.lift_name(exercise)
+            wanted = lifts.exercise_name(exercise)
             kind = lifts.classify(wanted)
             found = [x for x in found if x["name"] == wanted] or [
                 x for x in found if kind and (other := lifts.classify(x["name"])) and other.name == kind.name
@@ -758,7 +762,7 @@ class Tracker:
             return Reply(opening + "No exercises logged for it yet.", {"lifts": {}, "training": gym["training"]})
         if not found or (exercise and not any(x["status"] == "logged" for x in found)):
             known = ", ".join(sorted(x["name"] for x in gym["lifts"] if x["status"] == "logged")) or "none yet"
-            asked = f" for {analytics.lift_name(exercise)}" if exercise else f" for {day} day" if day else ""
+            asked = f" for {lifts.exercise_name(exercise)}" if exercise else f" for {day} day" if day else ""
             return Reply(f"No sets logged{asked}. Lifts so far: {known}.", {"lifts": {}, "notes": gym["notes"]})
 
         def short(when: str) -> str:
@@ -774,20 +778,21 @@ class Tracker:
                 parts.append(f"{lift['name']}: in the plan, no sets yet.")
                 continue
             if lift["status"] == "goal":
-                parts.append(f"{lift['name']}: no sets yet, goal {lift['goal']:g}.")
+                parts.append(f"{lift['name']}: no sets yet, goal {targets.load(lift['goal']).split()[0]}.")
                 continue
             if lift["status"] == "in words":
                 parts.append(f"{lift['name']}: done on {short(lift['last_date'])}, not saved as sets.")
                 continue
             text = f"{lift['name']}: best {lift['best_text']} on {short(lift['best_date'])}"
             if lift["estimated_max"]:
-                text += f", estimated max {lift['estimated_max']:.0f}"
+                text += f", estimated max {targets.whole(lift['estimated_max'])}"
             if lift["change"] is not None:
-                moved = f"{'up' if lift['change'] > 0 else 'down'} {abs(lift['change']):.0f} since"
+                moved = f"{'up' if lift['change'] > 0 else 'down'} {targets.whole(abs(lift['change']))} since"
                 text += f", {moved if abs(lift['change']) >= 0.5 else 'the same as'} the first session"
             if lift["goal"] and lift["estimated_max"]:
                 gap = lift["goal"] - lift["estimated_max"]
-                text += f"; {gap:.0f} lb to the {lift['goal']:g} goal" if gap > 0 else f"; the {lift['goal']:g} goal is reached"
+                goal = targets.load(lift["goal"]).split()[0]
+                text += f"; {targets.whole(gap)} {targets.unit} to the {goal} goal" if gap > 0 else f"; the {goal} goal is reached"
             parts.append(text + ".")
         if not exercise and gym["notes"]:
             parts.append(f"The owner's training note from {short(gym['notes'][0]['date'])}: {gym['notes'][0]['text']}")
@@ -1033,12 +1038,19 @@ class Tracker:
                 "conversation, ask for their target and their goal weight and save both with set_targets."
             )
         if targets.unit == "kg":
-            text += " Say body weights in kg."
+            text += " Say weights in kg, on the scale and in the gym." if gym else " Say body weights in kg."
         if targets.language in LANGUAGES:
             text += (
                 f" The owner speaks {LANGUAGES[targets.language]}: always answer in {LANGUAGES[targets.language]}, translate what "
                 "these tools return, and save foods, meals and notes in the owner's own words, without translating them."
             )
+            if gym:
+                text += (
+                    " Exercises are the exception: they say them in their own words, and you give log_lifts the usual English "
+                    "gym name ('göğüs presi' is chest press, 'şınav' push-up, 'barfiks' pull-up), which is how each one is sorted "
+                    "into push, pull or legs; don't ask them which it is. Start a gym workout's summary with 'Gym: push', "
+                    "'Gym: pull' or 'Gym: legs'. When you answer, use their words again, and say itiş, çekiş and bacak for push, pull and legs."
+                )
         if rules:
             text += " The owner's own rules: " + " ".join(r["text"] for r in rules)
         return text
@@ -1150,7 +1162,7 @@ def _describe_food_tr(food: Food) -> str:
 
 def body_pounds(weight: float, unit: str) -> float | None:
     """A body weight in lb, or None when it can't be one."""
-    lb = float(weight) * analytics.LB_PER_KG if unit.lower().startswith("k") else float(weight)
+    lb = analytics.pounds(float(weight), unit)
     return lb if 60 <= lb <= 700 else None
 
 

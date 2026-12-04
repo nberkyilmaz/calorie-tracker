@@ -64,8 +64,8 @@ async def find(t: Tracker, entry_id: Any, changes: dict[str, Any] | None = None)
     return (letter, row) if row else None
 
 
-def _set_line(row: dict[str, Any]) -> str:
-    return lifts.set_line(row["exercise"], int(row["sets"]), int(row["reps"]), row["weight_lb"])
+def _set_line(row: dict[str, Any], unit: str) -> str:
+    return lifts.set_line(row["exercise"], int(row["sets"]), int(row["reps"]), row["weight_lb"], unit)
 
 
 def _gone(table: str, stamp: str, row_id: int) -> Statement:
@@ -91,7 +91,7 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
     elif letter == "s":
         said = f"the night of {sleep.night_text(row)}"
     elif letter == "g":
-        said = _set_line(row)
+        said = _set_line(row, targets.unit)
         statements += await _rewrite_session(t, row, None)
     elif letter == "x":
         said = row["summary"]
@@ -181,7 +181,7 @@ async def _fix_note(t: Tracker, row: dict[str, Any], changes: dict[str, Any], wh
 
 
 async def _fix_workout(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
-    summary = str(changes.get("text") or row["summary"]).strip()
+    summary = lifts.gym_summary(str(changes["text"])) if changes.get("text") else row["summary"]
     kcal = int(changes["kcal"]) if "kcal" in changes else row["kcal_estimate"]
     statements: list[Statement] = [(
         "UPDATE workouts SET summary = ?, kcal_estimate = ?, date = ? WHERE id = ?", (summary, kcal, when.isoformat(), row["id"])
@@ -193,13 +193,13 @@ async def _fix_workout(t: Tracker, row: dict[str, Any], changes: dict[str, Any],
 
 
 async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
+    unit = (await t.targets()).unit
     lb = row["weight_lb"]
     if "weight" in changes:
-        in_kg = str(changes.get("unit") or "lb").lower().startswith("k")
-        lb = round(changes["weight"] * (analytics.LB_PER_KG if in_kg else 1), 1)
+        lb = round(analytics.pounds(changes["weight"], changes.get("unit") or unit), 2)
     new = {
         **row,
-        "exercise": analytics.lift_name(str(changes["exercise"])) if changes.get("exercise") else row["exercise"],
+        "exercise": lifts.exercise_name(str(changes["exercise"])) if changes.get("exercise") else row["exercise"],
         "sets": int(changes.get("sets", row["sets"])), "reps": int(changes.get("reps", row["reps"])),
         "weight_lb": lb, "date": when.isoformat(),
     }
@@ -213,9 +213,9 @@ async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], whe
         statements += await _rewrite_session(t, row, new)
     else:
         statements += await _rewrite_session(t, row, None)
-        statements.append(await t.gym_session(when, [new["exercise"]], [_set_line(new)]))
+        statements.append(await t.gym_session(when, [new["exercise"]], [_set_line(new, unit)]))
     await t.store.batch(statements)
-    return await _changed(t, "g", row, when, f"{_set_line(new)}, it was {_set_line(row)}")
+    return await _changed(t, "g", row, when, f"{_set_line(new, unit)}, it was {_set_line(row, unit)}")
 
 
 # --- the gym workout a set is written in ------------------------------------------------
@@ -251,13 +251,18 @@ def swap_line(details: str | None, old: str, new: str | None) -> str | None:
 
 
 async def _rewrite_session(t: Tracker, old: dict[str, Any], new: dict[str, Any] | None) -> list[Statement]:
+    unit = (await t.targets()).unit
     sets = await t.store.all("SELECT id, exercise FROM lifts WHERE date = ? AND deleted_at IS NULL ORDER BY id", (old["date"],))
     before = list(dict.fromkeys(s["exercise"] for s in sets))
     after = list(dict.fromkeys(
         new["exercise"] if new and s["id"] == old["id"] else s["exercise"] for s in sets if new or s["id"] != old["id"]
     ))
     for workout in await _gym_workouts(t, old["date"]):
-        details = swap_line(workout["details"], _set_line(old), _set_line(new) if new else None)
+        # It was written in the unit of that day, which can have changed since.
+        details = None
+        for written in (unit, "lb" if unit == "kg" else "kg"):
+            if details is None:
+                details = swap_line(workout["details"], _set_line(old, written), _set_line(new, unit) if new else None)
         if details is None:
             continue
         summary = workout["summary"]

@@ -42,7 +42,7 @@ class Targets:
     friend_format: str = DEFAULT_FRIEND_FORMAT
     limits: list[dict] = field(default_factory=list)
     chosen: bool = False  # the target was set on purpose, and isn't the default
-    unit: str = "lb"  # what body weights are said and shown in; they are stored in lb
+    unit: str = "lb"  # what weights are said and shown in, on the scale and in the gym; they are stored in lb
     language: str | None = None  # what the owner speaks, when it isn't English: "tr"
     extras: list[str] = field(default_factory=lambda: list(EXTRAS))
 
@@ -51,6 +51,22 @@ class Targets:
 
     def weight_number(self, lb: float) -> str:
         return self.weight(lb).split()[0]
+
+    def load(self, lb: float) -> str:
+        return load_text(lb, self.unit)
+
+    def whole(self, lb: float) -> str:
+        """An estimate, which a decimal would make look exact."""
+        return f"{lb / LB_PER_KG if self.unit == 'kg' else lb:.0f}"
+
+
+def pounds(weight: float, unit: str) -> float:
+    return weight * LB_PER_KG if unit.lower().startswith("k") else weight
+
+
+def load_text(lb: float, unit: str = "lb") -> str:
+    """What was on the bar: '135 lb', '62.5 kg'."""
+    return f"{round(lb / LB_PER_KG, 2):g} kg" if unit == "kg" else f"{round(lb, 1):g} lb"
 
 
 def _range(text: str | None) -> tuple[float | None, float | None]:

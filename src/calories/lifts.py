@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from .analytics import estimated_max
+from .analytics import estimated_max, lift_name, load_text
 
 DAYS = ("push", "pull", "legs", "other")
 
@@ -76,10 +76,74 @@ _CATALOGUE = [
     Exercise("leg extension", "legs", r"leg extensions?"),
     Exercise("leg curl", "legs", r"(?:leg|hamstring) curls?"),
     Exercise("hip abduction", "legs", r"(?:hip )?(?:ab|ad)duct(?:ion|or)s?"),
+    Exercise("glute kickback", "legs", r"glute kick[- ]?backs?"),
     Exercise("calf raise", "legs", r"cal(?:f|ves) (?:raise|press)(?:s|es)?"),
+    # Neither.
+    Exercise("sit-up", "other", r"sit[- ]?ups?|crunch(?:es)?", bodyweight=True),
+    Exercise("leg raise", "other", r"(?:hanging )?(?:leg|knee) raises?", bodyweight=True),
 ]
-_COMPILED = [(re.compile(e.pattern, re.I), e, rank) for rank, e in enumerate(_CATALOGUE)]
+
+# The same exercises as a Turkish speaker says them, in the plain letters `plain` leaves.
+_PRES = r"(?:pres\w*|itis\w*|itme\w*|makine\w*)"
+_TURKISH = {
+    "incline press": rf"(?:egik|egimli) (?:\w+ ){{0,2}}{_PRES}|ust gogus\w*",
+    "overhead press": rf"omuz {_PRES}",
+    "dumbbell press": rf"dambil\w* (?:gogus |bench )?{_PRES}",
+    "chest press": rf"gogus {_PRES}",
+    "dip": r"paralel(?: bar\w*)?",
+    "push-up": r"sinav",
+    "chest fly": r"gogus (?:acis|acma)\w*|kelebek",
+    "lateral raise": r"yan(?:a|dan)? (?:omuz )?(?:acis|acma|kaldiris|kaldirma)\w*|yan omuz",
+    "front raise": r"one (?:acis|acma|kaldiris|kaldirma)\w*|on omuz",
+    "triceps pushdown": r"arka kol(?: (?:itis|itme|cekis|cekme)\w*)?",
+    "deadlift": r"(?:yerden|olu) kaldir\w*",
+    "chin-up": r"ters (?:tutus )?barfiks",
+    "pull-up": r"barfiks",
+    "barbell row": r"(?:barla|egilerek) (?:sirt |kurek )?(?:cekis|cekme|row)\w*",
+    "lat pulldown": r"(?:lat|kanat) (?:cekis|cekme|makine)\w*|yukaridan (?:cekis|cekme)\w*",
+    "seated row": r"(?:oturarak |alttan )?(?:sirt|kurek) (?:cekis|cekme|makine)\w*|oturarak (?:cekis|cekme|row)\w*",
+    "dumbbell row": r"(?:dambil\w*|tek kol) (?:sirt |kurek )?(?:cekis|cekme|row)\w*",
+    "shrug": r"omuz silk\w*|trapez",
+    "rear delt fly": r"arka omuz|ters (?:kelebek|acis)\w*",
+    "barbell curl": r"barla (?:on kol|pazu|curl)\w*",
+    "curl": r"on kol|pazu\w*",
+    "hammer curl": r"cekic(?: curl)?",
+    "wrist curl": r"bilek (?:curl|buk\w*)",
+    "squat": r"comelme\w*|comelis\w*",
+    "leg press": rf"bacak {_PRES}",
+    "hip thrust": r"kalca (?:itis|itme|kaldir|kopru)\w*",
+    "lunge": r"hamle",
+    "back extension": r"bel (?:acis|acma|makine)\w*|ters mekik",
+    "leg extension": r"(?:on )?bacak (?:acis|acma|uzat)\w*|on bacak",
+    "leg curl": r"(?:arka )?bacak (?:buk|cek)\w*|arka bacak",
+    "hip abduction": r"kalca ac\w*|(?:ic|dis) bacak",
+    "calf raise": r"(?:kalf|baldir) (?:kaldir\w*|pres\w*|makine\w*)|kalf|baldir",
+    "sit-up": r"mekik",
+    "leg raise": r"bacak kaldir\w*",
+}
+_BY_NAME = {e.name: e for e in _CATALOGUE}
+_TURKISH_COMPILED = [(re.compile(rf"\b(?:{pattern})\b"), _BY_NAME[name]) for name, pattern in _TURKISH.items()]
+_COMPILED = [(re.compile(e.pattern, re.I), e) for e in _CATALOGUE] + _TURKISH_COMPILED
 _RANK = {e.name: rank for rank, e in enumerate(_CATALOGUE)}
+_PLAIN = str.maketrans("ıİşŞğĞçÇöÖüÜâÂîÎ", "iissggccoouuaaii")
+
+
+def plain(text: str) -> str:
+    """Small letters without Turkish marks, letter for letter: 'Göğüs' -> 'gogus'."""
+    return text.translate(_PLAIN).lower()
+
+
+def exercise_name(said: str) -> str:
+    """The name an exercise is kept under. Turkish ones get the English name, so that 'barfiks' and
+    'pull-up' are one lift; the dashboard shows it in Turkish again."""
+    name = lift_name(said)
+    text = plain(name)
+    found = [(m.end() - m.start(), exercise.name) for pattern, exercise in _TURKISH_COMPILED for m in pattern.finditer(text)]
+    if not found:
+        return name
+    best = max(found, key=lambda f: f[0])[1]
+    helped = re.search(r"\b(?:yardimli|destekli|assisted)\b", text)
+    return f"assisted {best}" if helped else best
 
 # How a note about training starts, whoever wrote it: it belongs with the lifts, not on the weight chart.
 TRAINING_NOTE = re.compile(r"^\s*(?:training|gym|workout|lifting)\s+(?:note|plan|focus)s?\s*[:.,-]*\s*", re.I)
@@ -89,8 +153,8 @@ PLAN = re.compile(r"\bplan(?:s|ned)?\b", re.I)
 def classify(name: str) -> Exercise | None:
     """The exercise a logged name is about: the longest match, so 'leg curl' isn't a curl."""
     best, width = None, 0
-    for pattern, exercise, _ in _COMPILED:
-        for match in pattern.finditer(name):
+    for pattern, exercise in _COMPILED:
+        for match in pattern.finditer(plain(name)):
             if match.end() - match.start() > width:
                 best, width = exercise, match.end() - match.start()
     return best
@@ -100,8 +164,8 @@ def mentioned(text: str) -> list[Exercise]:
     """The exercises free text names, in its order, each once."""
     spans = [
         (match.start(), match.end(), exercise)
-        for pattern, exercise, _ in _COMPILED
-        for match in pattern.finditer(text)
+        for pattern, exercise in _COMPILED
+        for match in pattern.finditer(plain(text))
     ]
     taken: list[tuple[int, int, Exercise]] = []
     for start, end, exercise in sorted(spans, key=lambda s: (s[0] - s[1], s[0])):
@@ -111,15 +175,33 @@ def mentioned(text: str) -> list[Exercise]:
 
 
 # The days a gym session says it was, then the other names people give one.
-_DAY_WORDS = [("push", "Push", r"\bpush\b"), ("pull", "Pull", r"\bpull\b"), ("legs", "Legs", r"\blegs?\b")]
+# In the plain letters of `plain`, English and Turkish.
+_DAY_WORDS = [
+    ("push", "Push", r"\bpush\b|\bitis\b"), ("pull", "Pull", r"\bpull\b|\bcekis\b"), ("legs", "Legs", r"\blegs?\b|\bbacak\b"),
+]
 _OTHER_GYM = [
-    ("Full", r"\bfull[- ]body\b"), ("Upper", r"\bupper\b"), ("Lower", r"\blower\b"), ("Arms", r"\barms?\b|\bbiceps?\b|\btriceps?\b"),
-    ("Back", r"\bback\b"), ("Chest", r"\bchest\b"), ("Delts", r"\bshoulders?\b"), ("Core", r"\bcore\b|\babs\b"),
+    ("Full", r"\bfull[- ]body\b|\btum vucut\b"), ("Upper", r"\bupper\b|\bust vucut\b"), ("Lower", r"\blower\b|\balt vucut\b"),
+    ("Arms", r"\barms?\b|\bbiceps?\b|\btriceps?\b|\bkol\b"), ("Back", r"\bback\b|\bsirt\b"), ("Chest", r"\bchest\b|\bgogus\b"),
+    ("Delts", r"\bshoulders?\b|\bomuz\b"), ("Core", r"\bcore\b|\babs\b|\bkarin\b"),
 ]
 _CARDIO = [
-    ("Walk", r"walk"), ("Run", r"\brun|jog"), ("Bike", r"bike|cycl|spin"), ("Swim", r"swim"), ("Soccer", r"soccer|football"),
-    ("Hike", r"hik(?:e|ing)"), ("Yoga", r"yoga|stretch"), ("Tennis", r"tennis"), ("Bowling", r"bowling"), ("Skate", r"skat"),
+    ("Walk", r"walk|yuru"), ("Run", r"\brun|jog|\bkos"), ("Bike", r"bike|cycl|spin|bisiklet"), ("Swim", r"swim|\byuz(?:me|du)"),
+    ("Soccer", r"soccer|football|futbol|hali saha"), ("Hike", r"hik(?:e|ing)|doga yuru"), ("Yoga", r"yoga|stretch|esneme"),
+    ("Tennis", r"tennis|\btenis"), ("Bowling", r"bowling"), ("Skate", r"skat|paten"),
 ]
+_GYM_OPENING = re.compile(
+    r"^\s*(?:spor salonu\w*|salon|agirlik(?: calisma\w*| antrenman\w*)?|fitness|antrenman|spor)\s*(?:[:,;-]\s*|$|(?=itis|cekis|bacak|gogus|sirt|omuz|kol\b|karin))"
+)
+_DAY_OPENING = re.compile(r"^\s*(?:(?:push|pull|legs?)[- ]day\b|(?:itis|cekis|bacak)\b)")
+
+
+def gym_summary(said: str) -> str:
+    """A gym session starts with 'Gym', which is how it is told from a walk: 'Salon: itiş' -> 'Gym: itiş'."""
+    text = said.strip()
+    if opening := _GYM_OPENING.match(plain(text)):
+        rest = text[opening.end():].strip()
+        return f"Gym: {rest}" if rest else "Gym"
+    return f"Gym: {text}" if _DAY_OPENING.match(plain(text)) else text
 
 
 def gym_parts(summary: str) -> list[str]:
@@ -127,23 +209,31 @@ def gym_parts(summary: str) -> list[str]:
     return [part.strip() for part in summary.split(";") if part.strip().lower().startswith("gym")]
 
 
+def _days_named(part: str) -> list[tuple[str, str]]:
+    """The days a session says it was. 'Gym: leg press, squat' names exercises, not a day."""
+    text = plain(part)
+    for pattern, _ in _COMPILED:
+        text = pattern.sub(" ", text)
+    return [(day, label) for day, label, pattern in _DAY_WORDS if re.search(pattern, text)]
+
+
 def _gym_labels(part: str, details: str, sets: list[dict[str, Any]]) -> list[str]:
-    if named := [label for _, label, pattern in _DAY_WORDS if re.search(pattern, part, re.I)]:
+    if named := [label for _, label in _days_named(part)]:
         return named
     logged = [classify(name) for name in {row["exercise"] for row in sets}]
     votes = Counter()
-    for exercise in [e for e in logged if e] or []:
+    for exercise in [e for e in logged if e and e.day != "other"]:
         votes[exercise.day] += 2 if exercise.compound else 1
     if not votes:
-        if other := next((label for label, pattern in _OTHER_GYM if re.search(pattern, part, re.I)), None):
+        if other := next((label for label, pattern in _OTHER_GYM if re.search(pattern, plain(part))), None):
             return [other]
-        for exercise in mentioned(details):
+        for exercise in [e for e in mentioned(f"{part}. {details}") if e.day != "other"]:
             votes[exercise.day] += 2 if exercise.compound else 1
     return [votes.most_common(1)[0][0].capitalize()] if votes else ["Gym"]
 
 
 def _cardio_label(part: str) -> str:
-    found = [(m.start(), label) for label, pattern in _CARDIO if (m := re.search(pattern, part, re.I))]
+    found = [(m.start(), label) for label, pattern in _CARDIO if (m := re.search(pattern, plain(part)))]
     return min(found)[1] if found else "Other"
 
 
@@ -191,17 +281,28 @@ def strength(name: str, weight: float, reps: int) -> tuple[float, float]:
     return (-weight, reps) if is_assisted(name) else (estimated_max(weight, reps) if weight > 0 else 0, reps)
 
 
-def describe_set(name: str, weight: float, reps: int) -> str:
+def describe_set(name: str, weight: float, reps: int, unit: str = "lb") -> str:
     if is_assisted(name):
-        return f"{reps} reps with {weight:g} lb of help"
-    return f"{weight:g} lb x {reps}" if weight > 0 else f"{reps} reps at bodyweight"
+        return f"{reps} reps with {load_text(weight, unit)} of help"
+    return f"{load_text(weight, unit)} x {reps}" if weight > 0 else f"{reps} reps at bodyweight"
 
 
-def set_line(name: str, sets: int, reps: int, weight: float) -> str:
+def set_line(name: str, sets: int, reps: int, weight: float, unit: str = "lb") -> str:
     """One logged set, as it stands in the workout's details: 'bench press 3 x 8 at 135 lb'."""
     if is_assisted(name):
-        return f"{name} {sets} x {reps} with {weight:g} lb of help"
-    return f"{name} {sets} x {reps} at " + (f"{weight:g} lb" if weight > 0 else "bodyweight")
+        return f"{name} {sets} x {reps} with {load_text(weight, unit)} of help"
+    return f"{name} {sets} x {reps} at " + (load_text(weight, unit) if weight > 0 else "bodyweight")
+
+
+def sorted_under(names: list[str]) -> str:
+    """Where the dashboard puts these: 'Under push.', 'Under push (bench press) and legs (squat).'"""
+    groups: dict[str, list[str]] = {}
+    for name in dict.fromkeys(names):
+        exercise = classify(name)
+        groups.setdefault(exercise.day if exercise else "other", []).append(name)
+    if len(groups) == 1:
+        return f"Under {next(iter(groups))}."
+    return "Under " + " and ".join(f"{day} ({', '.join(groups[day])})" for day in DAYS if day in groups) + "."
 
 
 def order(lift: dict[str, Any]) -> tuple:
@@ -230,6 +331,7 @@ def build(
     goals: dict[str, float],
     workouts: list[dict[str, Any]],
     notes: list[dict[str, str]],
+    unit: str = "lb",
 ) -> dict[str, Any]:
     """Every lift by day, biggest first: the logged ones, the ones a workout only names, and the
     ones a goal or a training plan names that have no sets yet."""
@@ -264,7 +366,7 @@ def build(
         add(
             name, status="logged", best_weight=top["weight_lb"], best_reps=int(top["reps"]), best_date=top["date"],
             last_date=dates[-1], estimated_max=round(value, 1) if value is not None else None,
-            best_text=describe_set(name, top["weight_lb"], int(top["reps"])), assisted=is_assisted(name),
+            best_text=describe_set(name, top["weight_lb"], int(top["reps"]), unit), assisted=is_assisted(name),
             sessions=len(dates), change=change,
         )
     for name in goals:
@@ -289,7 +391,7 @@ def build(
         if lift.get("last_date") and exercise and exercise.compound:
             last[lift["day"]] = max(last.get(lift["day"], ""), lift["last_date"])
     for workout in gym:
-        for day, _, pattern in _DAY_WORDS:
-            if any(re.search(pattern, part, re.I) for part in gym_parts(workout["summary"])):
+        for part in gym_parts(workout["summary"]):
+            for day, _ in _days_named(part):
                 last[day] = max(last.get(day, ""), workout["date"])
     return {"lifts": sorted(lifts, key=order), "last": last, "notes": notes}

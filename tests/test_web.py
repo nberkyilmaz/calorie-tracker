@@ -1,20 +1,20 @@
 """The dashboard's words: every sentence a Turkish speaker can see has its line in tr.js."""
 
+import json
 import re
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+
+from calories import lifts
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 APP = (WEB / "app.js").read_text(encoding="utf-8")
 LIST = (WEB / "tr.js").read_text(encoding="utf-8")
 STRING = r'"((?:[^"\\]|\\.)*)"'
 
-# Only shown to someone who keeps a gym log, or put in by the script.
-ENGLISH_ONLY = {
-    "Training week", "Next up", "Gym days this week", "Gym lifts", "In words", "Checks from the last import", "0", ".",
-    "Biggest lifts first. The number on the right is the most you could likely lift once, estimated from your best set.",
-}
+# Hidden from a Turkish speaker, or the same in both.
+ENGLISH_ONLY = {"In words", "Checks from the last import", "0", "."}
 
 
 def unquote(text):
@@ -61,6 +61,22 @@ class TurkishTest(unittest.TestCase):
         for moved in ("same as", "down {change} from", "up {change} from"):
             for since in ("yesterday", "{since}"):
                 self.assertIn(f"{{weight}}, {moved} {since}", turkish())
+
+    def test_every_exercise_and_every_kind_of_day(self):
+        names = {exercise.name for exercise in lifts._CATALOGUE}
+        days = {label for _, label, _ in lifts._DAY_WORDS} | {label for label, _ in lifts._OTHER_GYM + lifts._CARDIO} | {"Gym", "Other"}
+        self.assertEqual((names | days) - set(turkish()), set())
+
+    def test_the_home_screen_app(self):
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        self.assertIn('rel="apple-touch-icon" href="icon-180.png"', page)
+        for name, short in (("manifest", "Calories"), ("manifest-tr", turkish()["Calories"])):
+            manifest = json.loads((WEB / f"{name}.webmanifest").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["short_name"], short)
+            for icon in manifest["icons"]:
+                data = (WEB / icon["src"]).read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(f"{int.from_bytes(data[16:20])}x{int.from_bytes(data[20:24])}", icon["sizes"])
 
     def test_the_same_blanks_on_both_sides(self):
         for english, other in turkish().items():

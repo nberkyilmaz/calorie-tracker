@@ -29,6 +29,9 @@ function translatePage() {
   translated = true;
   document.documentElement.lang = "tr";
   document.title = say(document.title);
+  // What the home screen calls it when it is added from here.
+  $("app-name").content = say($("app-name").content);
+  $("manifest").href = "manifest-tr.webmanifest";
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const node = walker.currentNode;
@@ -44,6 +47,8 @@ function translatePage() {
 const unit = () => (data?.targets.unit === "kg" ? "kg" : "lb");
 const inUnit = (lb) => (unit() === "kg" ? lb / 2.20462 : lb);
 const weightText = (lb, digits = 1) => `${digits ? fmt1(inUnit(lb)) : fmt(inUnit(lb))} ${unit()}`;
+// On the bar: 62.5 kg, but 60 kg and not 60.0.
+const loadText = (lb) => `${inUnit(lb).toLocaleString(locale(), { maximumFractionDigits: unit() === "kg" ? 2 : 1 })} ${unit()}`;
 
 // --- token -------------------------------------------------------------------
 
@@ -521,7 +526,7 @@ function drawWeek() {
     [say("Protein"), grams, "avg_protein"],
     [say("Fibre"), grams, "avg_fibre"],
     [say("Weight change"), change, "change"],
-    ...(keeps("gym") ? [["Workouts", (list) => String(list.length), "workouts"]] : []),
+    ...(keeps("gym") ? [[say("Workouts"), (list) => String(list.length), "workouts"]] : []),
     [say("Days of food logged"), String, "logged_days"],
   ];
   const node = $("weeks");
@@ -571,35 +576,35 @@ function drawTraining() {
     return node;
   };
   const button = $("next-day");
-  button.textContent = next ? next.day[0].toUpperCase() + next.day.slice(1) : "Any day";
+  button.textContent = next ? say(next.day[0].toUpperCase() + next.day.slice(1)) : say("Any day");
   button.disabled = !next;
   button.onclick = () => next && $(`gym-${next.day}`)?.scrollIntoView({ behavior: "smooth" });
-  $("next-note").textContent = !next ? "Nothing logged yet" : next.last ? `Last done ${daysAgo(next.last)}` : "Not done yet";
+  $("next-note").textContent = !next ? say("Nothing logged yet") : next.last ? say("Last done {ago}", { ago: daysAgo(next.last) }) : say("Not done yet");
   const done = weeks[0].gym_days;
-  $("gym-days").replaceChildren(document.createTextNode(String(done)), make("span", "", ` of ${goal}`));
+  $("gym-days").replaceChildren(document.createTextNode(String(done)), make("span", "", ` ${say("of {goal}", { goal })}`));
   $("gym-pips").replaceChildren(...Array.from({ length: Math.max(goal, done) }, (_, i) => make("span", i < done ? "done" : "")));
 
   $("training-weeks").replaceChildren(...weeks.map((week, index) => {
     const box = make("div", "train-week");
-    const heading = make("h3", "", index === 0 ? "This week" : "Last week");
-    heading.appendChild(make("span", "", `${week.gym_days} gym day${week.gym_days === 1 ? "" : "s"}`));
+    const heading = make("h3", "", index === 0 ? say("This week") : say("Last week"));
+    heading.appendChild(make("span", "", week.gym_days === 1 ? say("{n} gym day", { n: 1 }) : say("{n} gym days", { n: week.gym_days })));
     const list = make("ul", "train-days");
     list.append(...week.days.map((day) => {
       const item = make("li", day.date === data.today ? "today" : day.date > data.today ? "ahead" : "");
-      const all = [...day.gym, ...day.cardio];
-      item.setAttribute("aria-label", `${dayLabel(day.date)}: ${all.join(", ") || (day.date > data.today ? "not yet" : "rest")}`);
+      const all = [...day.gym, ...day.cardio].map((name) => say(name));
+      item.setAttribute("aria-label", `${dayLabel(day.date)}: ${all.join(", ") || (day.date > data.today ? say("not yet") : say("rest"))}`);
       item.append(
         make("div", "dow", dayLabel(day.date, { weekday: "short" }).replace(".", "")),
         make("div", "dom", String(parseDay(day.date).getDate())),
-        ...day.gym.map((name) => make("span", "act gym", name)),
-        ...day.cardio.map((name) => make("span", "act", name)),
+        ...day.gym.map((name) => make("span", "act gym", say(name))),
+        ...day.cardio.map((name) => make("span", "act", say(name))),
       );
       return item;
     }));
     box.append(heading, list);
     return box;
   }));
-  legend($("training-legend"), [["box gym", null, "Gym"], ["box", null, "Other activity"]]);
+  legend($("training-legend"), [["box gym", null, say("Gym")], ["box", null, say("Other activity")]]);
 }
 
 function drawBackup() {
@@ -609,6 +614,18 @@ function drawBackup() {
   else if (old) $("backed-up").textContent = say("Backed up to your computer {ago}. Turn the computer on to make a new one", { ago: daysAgo(last) });
   else $("backed-up").textContent = say("Backed up to your computer {ago}", { ago: daysAgo(last) });
   $("backed-up").classList.toggle("warn", old);
+}
+
+// Exercises are kept under their English names; tr.js has each one in Turkish.
+function exerciseName(name) {
+  const helped = name.match(/^assisted (.+)$/);
+  return helped ? say("assisted {exercise}", { exercise: say(helped[1]) }) : say(name);
+}
+
+function setText(lift) {
+  if (lift.assisted) return say("{reps} reps with {weight} of help", { reps: lift.best_reps, weight: loadText(lift.best_weight) });
+  if (lift.best_weight <= 0) return say("{reps} reps at bodyweight", { reps: lift.best_reps });
+  return `${loadText(lift.best_weight)} × ${lift.best_reps}`;
 }
 
 // Push, pull and legs, in the order the server gives: the biggest compound lift first.
@@ -622,16 +639,16 @@ function drawLifts() {
   };
   $("gym-notes").replaceChildren(...data.gym.notes.map((note) => {
     const box = el("div", "gym-note");
-    box.append(el("div", "day", `Your note, ${shortDay(note.date)}`), el("p", "", note.text));
+    box.append(el("div", "day", say("Your note, {day}", { day: shortDay(note.date) })), el("p", "", note.text));
     return box;
   }));
 
   const drawLift = (lift) => {
     const box = el("div", "lift");
     const name = el("div", "name");
-    name.appendChild(el("span", "", lift.name));
-    if (lift.status === "planned") name.appendChild(el("span", "tag", "Planned"));
-    else if (lift.estimated_max != null) name.appendChild(el("span", "", `${fmt(lift.estimated_max)} lb`));
+    name.appendChild(el("span", "", exerciseName(lift.name)));
+    if (lift.status === "planned") name.appendChild(el("span", "tag", say("Planned")));
+    else if (lift.estimated_max != null) name.appendChild(el("span", "", weightText(lift.estimated_max, 0)));
     box.appendChild(name);
     if (lift.goal) {
       const meter = el("div", "meter");
@@ -641,21 +658,24 @@ function drawLifts() {
       box.appendChild(meter);
     }
     const parts = {
-      logged: () => [`Best set ${lift.best_text.replace(" x ", " × ")} on ${shortDay(lift.best_date)}`],
-      goal: () => ["No sets logged yet"],
-      planned: () => ["From your note, no sets logged yet"],
-      "in words": () => [`Done on ${shortDay(lift.last_date)}, not saved as sets yet`],
+      logged: () => [say("Best set {set} on {day}", { set: setText(lift), day: shortDay(lift.best_date) })],
+      goal: () => [say("No sets logged yet")],
+      planned: () => [say("From your note, no sets logged yet")],
+      "in words": () => [say("Done on {day}, not saved as sets yet", { day: shortDay(lift.last_date) })],
     }[lift.status]();
     if (lift.goal) {
       const gap = lift.goal - (lift.estimated_max || 0);
-      parts.push(lift.estimated_max == null ? `goal ${fmt(lift.goal)} lb` : gap > 0 ? `${fmt(gap)} lb to your ${fmt(lift.goal)} goal` : `your ${fmt(lift.goal)} goal is reached`);
+      const goal = fmt(inUnit(lift.goal));
+      if (lift.estimated_max == null) parts.push(say("goal {goal}", { goal: weightText(lift.goal, 0) }));
+      else if (gap > 0) parts.push(say("{gap} to your {goal} goal", { gap: weightText(gap, 0), goal }));
+      else parts.push(say("your {goal} goal is reached", { goal }));
     }
     box.appendChild(el("div", "detail", parts.join(" · ")));
     return box;
   };
 
   const following = data.training.next && data.training.next.day;
-  const groups = [["push", "Push"], ["pull", "Pull"], ["legs", "Legs"], ["other", "Other"]]
+  const groups = [["push", say("Push")], ["pull", say("Pull")], ["legs", say("Legs")], ["other", say("Other")]]
     .map(([day, title]) => [day, title, data.lifts.filter((lift) => lift.day === day)])
     .filter(([, , lifts]) => lifts.length);
   $("lifts").replaceChildren(...groups.map(([day, title, lifts]) => {
@@ -663,14 +683,14 @@ function drawLifts() {
     group.id = `gym-${day}`;
     const heading = el("h3");
     const label = el("div", "", title);
-    if (day === following) label.appendChild(el("span", "tag", "Next up"));
+    if (day === following) label.appendChild(el("span", "tag", say("Next up")));
     heading.appendChild(label);
     const last = data.gym.last[day];
-    if (last) heading.appendChild(el("span", "", `Last on ${shortDay(last)}, ${daysAgo(last)}`));
+    if (last) heading.appendChild(el("span", "", say("Last on {day}, {ago}", { day: shortDay(last), ago: daysAgo(last) })));
     group.append(heading, ...lifts.map(drawLift));
     return group;
   }));
-  if (!groups.length) $("lifts").textContent = "No sets yet. Say: \"Bench, three sets of eight at 135.\"";
+  if (!groups.length) $("lifts").textContent = say("No sets yet. Say: \"Bench, three sets of eight at 135.\"");
 }
 
 function drawSources() {

@@ -51,7 +51,8 @@ What differs between people is in their own `settings` table: `unit` (lb or kg; 
 lb either way), `language` and `extras`, the parts they keep besides food and weight (gym, sleep, the
 end-of-day message). `tools.offered` leaves out the tools and the fields of parts they don't keep.
 The connector's instructions tell the model which language to answer in; the tools themselves reply
-in English and the model translates. The dashboard translates itself from `web/tr.js`, and a test
+in English and the model translates. Exercises are kept under their English names whatever they were
+called (`lifts.exercise_name`), so one lift has one history, and `web/tr.js` has each one in Turkish. The dashboard translates itself from `web/tr.js`, and a test
 fails if it can show a sentence that has no line there.
 
 ## The data model

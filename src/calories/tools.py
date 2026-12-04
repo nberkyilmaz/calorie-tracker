@@ -232,9 +232,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "log_lifts",
         "title": "Log gym sets",
         "description": (
-            "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Weight "
-            "is the total on the bar or machine in lb unless kg is said; for plates per side, add the bar "
-            "yourself. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
+            "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Each exercise is sorted "
+            "into push, pull or legs by its name. Weight is the total on the bar or machine, in the owner's usual unit "
+            "unless the other one is said; for plates per side, add the bar yourself. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
             "added); for an assisted machine, say 'assisted' in the name and give the help as the weight. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
         ),
         "inputSchema": {
@@ -250,7 +250,7 @@ TOOLS: list[dict[str, Any]] = [
                             "sets": {"type": "integer"},
                             "reps": {"type": "integer"},
                             "weight": NUMBER,
-                            "unit": {"type": "string", "enum": ["lb", "kg"]},
+                            "unit": {"type": "string", "enum": ["lb", "kg"], "description": "Leave out for the owner's usual unit."},
                             "note": {"type": "string"},
                         },
                         "required": ["exercise", "reps"],
@@ -401,7 +401,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "set_targets",
         "title": "Change targets",
         "description": (
-            "Change the daily calorie target, the protein range, the goal weight, the gym days a week, the unit for body "
+            "Change the daily calorie target, the protein range, the goal weight, the gym days a week, the unit for "
             "weights or the time zone (a city works: 'Calgary')."
         ),
         "inputSchema": {

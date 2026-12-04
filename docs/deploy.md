@@ -63,7 +63,7 @@ Someone else gets a database and a token of their own; the Worker and the dashbo
 
 ```sh
 npx wrangler@4 d1 create calorie-tracker-2
-python cli.py schema-sql --out data/schema-2.sql --unit kg --language tr --extras none
+python cli.py schema-sql --out data/schema-2.sql --unit kg --language tr --extras gym
 ```
 
 Add the database to `wrangler.toml` with the binding `DB_2` (then `DB_3`, `DB_4`), and:

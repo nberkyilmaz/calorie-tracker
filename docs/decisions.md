@@ -64,3 +64,8 @@ taking someone out is deleting a database.
 
 **D16. A night belongs to the day you wake up.** Someone who falls asleep at 11 pm one night and at
 5 am the next still has one night per day, next to the food and the weigh-in it affects.
+
+**D17. An exercise has one name in the log, whatever language it was said in.** "Barfiks" and
+"pull-up" are the same lift, with one best set and one history, and the name decides push, pull or legs.
+The model is asked for the English gym name; the server also knows the common Turkish ones, for when
+it passes on what it heard. The page turns the name back into Turkish.

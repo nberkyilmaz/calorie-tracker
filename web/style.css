@@ -159,6 +159,8 @@ nav.tabs button[aria-current] { color: var(--series-1); font-weight: 650; }
 .gym-day { scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 8px); }
 .gym-day h3 .tag { font-size: 12px; font-weight: 600; color: #fff; background: #2a78d6; border-radius: 999px; padding: 1px 9px; margin-left: 8px; vertical-align: 2px; }
 @media (max-width: 350px) { .act { font-size: 9.5px; letter-spacing: -0.02em; } }
+/* Yürüyüş and Bisiklet, in a seventh of a phone's width. */
+:lang(tr) .act { font-size: clamp(8px, 2.55vw, 11px); letter-spacing: -0.03em; }
 header.top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 16px; }
 header.top h1 { font-size: 20px; margin: 0; font-weight: 650; }
 header.top .when { color: var(--ink-2); font-size: 14px; }
