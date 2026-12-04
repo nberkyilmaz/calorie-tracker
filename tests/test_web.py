@@ -17,7 +17,7 @@ STRING = r'"((?:[^"\\]|\\.)*)"'
 
 # Hidden from a Turkish speaker, or the same in both.
 ENGLISH_ONLY = {
-    "A demo. Sam and every number here are made up. In the real one you log by talking to Claude.", "How it works",  # the demo is in English
+    "A demo. Sam and every number here are made up. In the real one you log by talking to a voice chat.", "How it works",  # the demo is in English
     "In words", "Checks from the last import", "0", "90", "cm", "in", "."}
 
 
