@@ -312,6 +312,20 @@ class MoveTest(Case):
         ])
         self.assertEqual([r["name"] for r in self.rows("SELECT name FROM entries WHERE date = ? ORDER BY position", FRIDAY)], ["Toast", "Eggs"])
 
+    def test_a_very_full_day_stays_a_few_queries(self):
+        self.at(12)
+        self.call("log_food", items=[{"food": f"Bite {i}", "kcal": 10} for i in range(120)])
+        for i in range(12):
+            self.lift("squat", 100 + i)
+        sent = []
+        send = self.store.batch
+        self.store.batch = lambda statements: (sent.append(len(statements)), send(statements))[1]
+        self.call("move_entries", to="yesterday", after="10:00")
+        self.assertLess(sum(sent), 12)
+        rows = self.rows("SELECT name, date FROM entries ORDER BY position")
+        self.assertEqual([r["name"] for r in rows], [f"Bite {i}" for i in range(120)])
+        self.assertEqual({r["date"] for r in rows}, {"2026-03-04"})
+
     def test_back_and_forth_is_the_same_again(self):
         self.lift()
         self.lift("overhead press", 80)

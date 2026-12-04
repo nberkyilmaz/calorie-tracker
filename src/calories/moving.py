@@ -22,6 +22,17 @@ def gone(table: str, stamp: str, row_id: int) -> Statement:
     return f"UPDATE {table} SET deleted_at = ? WHERE id = ?", (stamp, row_id)
 
 
+def dated(table: str, rows: list[Row], day: str, shift: int = 0) -> list[Statement]:
+    """Rows under another day, many to a statement: a full day moved one by one would be more queries than the
+    free plan allows in a request. `shift` moves foods in the day's order too."""
+    also = f", position = position + {int(shift)}" if shift else ""
+    ids = [row["id"] for row in rows]
+    return [
+        (f"UPDATE {table} SET date = ?{also} WHERE id IN ({', '.join('?' for _ in some)})", (day, *some))
+        for some in (ids[i:i + 80] for i in range(0, len(ids), 80))
+    ]
+
+
 def rewrite(t: Tracker, workout: Row, sets: list[Row], known: list[Row], unit: str) -> Statement:
     """The session as its sets now are, or taken out when nothing is left of it."""
     new = sessions.rewritten(workout, sets, known, unit)
@@ -32,7 +43,7 @@ async def session_to(t: Tracker, workout: Row, sets: list[Row], to: date) -> lis
     """A gym session and its sets under another day, as part of the session that day already has."""
     unit, day = (await t.targets()).unit, to.isoformat()
     own = [{**row, "date": day} for row in sessions.kept(sets)]
-    statements: list[Statement] = [("UPDATE lifts SET date = ? WHERE id = ?", (day, row["id"])) for row in own]
+    statements = dated("lifts", own, day)
     there, there_sets = await sessions.on(t.store, day)
     if not there or there["id"] == workout["id"]:
         return [*statements, sessions.save(sessions.rewritten({**workout, "date": day}, own, sets, unit))]
@@ -62,7 +73,7 @@ async def sets_to(t: Tracker, chosen: list[Row], to: date) -> list[Statement]:
     came_from = (await t.store.all("SELECT date FROM lifts WHERE id = ?", (chosen[0]["id"],)))[0]["date"]
     workout, sets = await sessions.on(t.store, came_from)
     there, there_sets = await sessions.on(t.store, day)
-    statements: list[Statement] = [("UPDATE lifts SET date = ? WHERE id = ?", (day, row["id"])) for row in moved]
+    statements = dated("lifts", moved, day)
     if workout:
         statements.append(rewrite(t, workout, [row for row in sessions.kept(sets) if row["id"] not in ids], sets, unit))
     there = there or {"date": day, "summary": "Gym", "said": ""}
@@ -114,7 +125,7 @@ async def _move_session(t: Tracker, start: date, end: date, names: tuple[str, st
         row for row in await t.store.all("SELECT id, text FROM events WHERE date = ? AND deleted_at IS NULL", (start.isoformat(),))
         if lifts.TRAINING_NOTE.match(row["text"])
     ]
-    statements += [("UPDATE events SET date = ? WHERE id = ?", (end.isoformat(), row["id"])) for row in notes]
+    statements += dated("events", notes, end.isoformat())
     await t.store.batch(statements)
     after, _ = await sessions.on(t.store, end.isoformat())
     said = f"the gym session ({after['summary']}" + (f", {_count(len(sessions.kept(sets)), 'entry').replace('entrys', 'entries')}" if sessions.kept(sets) else "") + ")"
@@ -151,16 +162,16 @@ async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str
     said: list[str] = []
     if chosen["entries"]:
         edge = (await t.store.all("SELECT MIN(position) AS low, MAX(position) AS high FROM entries WHERE date = ?", (day,)))[0]
-        first = (edge["high"] or 0) + 1 if end < start else (edge["low"] or 0) - len(chosen["entries"])
-        statements += [
-            ("UPDATE entries SET date = ?, position = ? WHERE id = ?", (day, first + i, row["id"])) for i, row in enumerate(chosen["entries"])
-        ]
+        places = [row["position"] for row in chosen["entries"]]
+        # After what that day has, when it is an earlier one, and before it otherwise.
+        shift = (edge["high"] or 0) + 1 - min(places) if end < start else (edge["low"] or 0) - 1 - max(places)
+        statements += dated("entries", chosen["entries"], day, shift)
         said.append(_count(len(chosen["entries"]), "food"))
     if chosen["weigh_ins"]:
         taken = await t.store.all("SELECT id FROM weigh_ins WHERE date = ? AND kind = 'morning' AND deleted_at IS NULL", (day,))
-        for row in chosen["weigh_ins"]:
-            kind = "other" if taken and row["kind"] == "morning" else row["kind"]  # one morning weigh-in a day
-            statements.append(("UPDATE weigh_ins SET date = ?, kind = ? WHERE id = ?", (day, kind, row["id"])))
+        if taken:  # one morning weigh-in a day
+            statements += [("UPDATE weigh_ins SET kind = 'other' WHERE id = ?", (row["id"],)) for row in chosen["weigh_ins"] if row["kind"] == "morning"]
+        statements += dated("weigh_ins", chosen["weigh_ins"], day)
         said.append(_count(len(chosen["weigh_ins"]), "weigh-in"))
     if whole:
         statements += await session_to(t, gym, sets, end)
@@ -169,7 +180,7 @@ async def _move_window(t: Tracker, start: date, end: date, names: tuple[str, str
         statements += await sets_to(t, chosen["lifts"], end)
         said.append(_count(len(chosen["lifts"]), "gym set"))
     for table, word in (("workouts", "workout"), ("events", "note")):
-        statements += [(f"UPDATE {table} SET date = ? WHERE id = ?", (day, row["id"])) for row in chosen[table]]
+        statements += dated(table, chosen[table], day)
         if chosen[table]:
             said.append(_count(len(chosen[table]), word))
     left = f" {_count(unknown, 'thing')} stayed, because the log doesn't know what time {'it was' if unknown == 1 else 'they were'}." if unknown else ""
