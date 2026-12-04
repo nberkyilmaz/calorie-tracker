@@ -47,6 +47,12 @@ function translatePage() {
 const unit = () => (data?.targets.unit === "kg" ? "kg" : "lb");
 const inUnit = (lb) => (unit() === "kg" ? lb / 2.20462 : lb);
 const dailyTarget = () => (data.targets.chosen ? data.targets.kcal : null); // not everyone has one
+// A day of a phase that is over is judged by that phase's target.
+function targetOn(day) {
+  const begun = data.targets.phases.filter((phase) => phase.started);
+  const then = begun.filter((phase) => phase.started <= day).pop();
+  return then && then !== begun[begun.length - 1] && then.kcal ? then.kcal : dailyTarget();
+}
 const weightText = (lb, digits = 1) => `${digits ? fmt1(inUnit(lb)) : fmt(inUnit(lb))} ${unit()}`;
 // On the bar: 62.5 kg, but 60 kg and not 60.0.
 const loadText = (lb) => `${inUnit(lb).toLocaleString(locale(), { maximumFractionDigits: unit() === "kg" ? 2 : 1 })} ${unit()}`;
@@ -94,7 +100,7 @@ $("refresh").addEventListener("click", () => refresh());
 // A home screen app stays open for days, so it has to notice two things by itself when it comes
 // back to the front: food logged by voice since, and a newer version of this page.
 async function pageVersion() {
-  const tags = await Promise.all(["/app.js", "/gym.js", "/notes.js", "/tr.js", "/style.css"].map(async (path) => {
+  const tags = await Promise.all(["/app.js", "/gym.js", "/weight.js", "/notes.js", "/tr.js", "/style.css"].map(async (path) => {
     const response = await fetch(path, { method: "HEAD", cache: "no-store" });
     return response.ok ? response.headers.get("etag") : null;
   }));
@@ -233,7 +239,7 @@ let tab = null;
 
 function drawCharts() {
   // A chart is as wide as its card, so it is drawn when its tab is showing.
-  if (tab === "weight") drawWeight();
+  if (tab === "weight") { drawWeight(); drawWaist(); }
   if (tab === "food") drawCalories();
 }
 
@@ -464,10 +470,9 @@ function render() {
     $("today-note").textContent = keeps("gym") ? say("Estimates are rounded up; exercise is not eaten back.") : say("Estimates are rounded up.");
   }
 
-  const t = data.targets;
+  drawWeekBeside(today);
+  drawProtein(today);
   const tiles = [
-    [say("Protein"), today.protein_g != null ? `${fmt(today.protein_g)} g` : "–",
-      t.protein_low ? say("target {low} to {high} g", { low: fmt(t.protein_low), high: fmt(t.protein_high) }) : ""],
     [say("Fat"), today.fat_g != null ? `${fmt(today.fat_g)} g` : "–", ""],
     [say("Carbs"), today.carbs_g != null ? `${fmt(today.carbs_g)} g` : "–", ""],
     [say("Fibre"), today.fibre_g != null ? `${fmt(today.fibre_g)} g` : "–", say("aim for 30 g")],
@@ -524,8 +529,58 @@ function render() {
   drawSources();
   drawLifts();
   drawFoods();
+  drawPhases();
   drawNotes();
   drawChecks();
+}
+
+// The week's average beside the day's number, so that one day over reads as what it is. Today counts once most of
+// it is eaten: half a day would pull the average down.
+function drawWeekBeside(today) {
+  const target = dailyTarget();
+  const monday = data.week.start;
+  const done = data.days.filter((d) => d.date >= monday && d.entries && (d.date < data.today || (target && d.kcal >= target * 0.75)));
+  const node = $("today-week");
+  node.hidden = !target;
+  if (!target) return;
+  if (!done.length) {
+    node.textContent = data.last_week.avg_kcal ? say("Last week averaged {average} a day.", { average: fmt(data.last_week.avg_kcal) }) : "";
+    return;
+  }
+  const average = done.reduce((sum, d) => sum + d.kcal, 0) / done.length;
+  const aim = done.reduce((sum, d) => sum + targetOn(d.date), 0) / done.length;
+  const off = Math.round(aim) - Math.round(average);
+  const values = { n: done.length, average: fmt(average), off: fmt(Math.abs(off)) };
+  node.textContent = `${done.length === 1 ? say("{n} day this week, averaging {average}", values) : say("{n} days this week, averaging {average}", values)} · ${off >= 0 ? say("{off} under your target", values) : say("{off} over your target", values)}`;
+}
+
+function drawProtein(today) {
+  const { protein_low: low, protein_high: high } = data.targets;
+  const eaten = today.protein_g || 0;
+  const left = low ? Math.round(low) - Math.round(eaten) : 0;
+  const values = { low: fmt(low), high: fmt(high || low), left: fmt(left) };
+  $("protein-grams").textContent = today.protein_g != null ? `${fmt(eaten)} g` : "–";
+  if (!low) $("protein-of").textContent = say("of protein");
+  else if (left > 0) $("protein-of").textContent = say("of {low} to {high} g protein · {left} g left", values);
+  else $("protein-of").textContent = say("of {low} to {high} g protein · enough", values);
+  const meter = $("protein-meter");
+  meter.hidden = !low;
+  if (low) {
+    const full = Math.max(high || low, 1);
+    meter.firstElementChild.style.width = `${Math.min(100, (eaten / full) * 100)}%`;
+    const mark = meter.lastElementChild; // where enough starts
+    mark.hidden = full <= low;
+    mark.style.left = `${(low / full) * 100}%`;
+    meter.setAttribute("aria-valuenow", Math.round(eaten));
+    meter.setAttribute("aria-valuemax", full);
+  }
+  const warning = $("protein-warning");
+  warning.hidden = !data.protein.behind;
+  if (!data.protein.behind) return;
+  const over = targetOn(data.today) - today.kcal <= 0;
+  const ideas = data.protein.ideas.map((idea) => say("{amount} of {food}: {kcal} kcal, {protein} g", { amount: idea.amount, food: idea.food, kcal: fmt(idea.kcal), protein: fmt(idea.protein_g) }));
+  const opening = over ? say("The calories are used and protein is {left} g short.", values) : say("Most of the calories are used and protein is {left} g short.", values);
+  warning.textContent = ideas.length ? `${opening} ${say("What still fits:")} ${ideas.join("; ")}.` : opening;
 }
 
 // This morning's weight and today's workouts: logged too, even before any food is.
@@ -573,10 +628,10 @@ function drawWeek() {
   const grams = (n) => (n == null ? "–" : `${fmt(n)} g`);
   const change = (n) => (n == null ? "–" : `${n < 0 ? "−" : "+"}${weightText(Math.abs(n))}`);
   const aims = { kcal: fmt(t.kcal), low: fmt(t.protein_low), high: fmt(t.protein_high) };
-  if (!t.chosen) $("week-sub").textContent = say("Daily averages.");
+  if (!t.chosen) $("week-sub").textContent = say("Daily averages of the finished days.");
   else $("week-sub").textContent = t.protein_low
-    ? say("Daily averages. Target {kcal} kcal and {low} to {high} g of protein.", aims)
-    : say("Daily averages. Target {kcal} kcal.", aims);
+    ? say("Daily averages of the finished days. Target {kcal} kcal and {low} to {high} g of protein.", aims)
+    : say("Daily averages of the finished days. Target {kcal} kcal.", aims);
   const rows = [
     [say("Calories"), fmt, "avg_kcal"],
     [say("Protein"), grams, "avg_protein"],
@@ -604,10 +659,10 @@ function drawWeek() {
   }
 
   $("week-notice").replaceChildren();
-  if (now.stalled === true && t.chosen) {
-    const notice = document.createElement("p");
-    notice.className = "notice";
-    notice.textContent = say("No drop in the weekly average for two weeks: by your rule, trim 100 to 200 kcal.");
+  if (data.verdict) {
+    const [tone, words] = verdictText(data.verdict);
+    const notice = el("p", `verdict ${tone}`);
+    notice.append(el("strong", "", data.verdict.week === "this" ? say("This week") : say("Last week")), document.createTextNode(` ${words}`));
     $("week-notice").appendChild(notice);
   }
   $("week-words").replaceChildren(...[now, before].map((week) => {
@@ -615,6 +670,33 @@ function drawWeek() {
     p.textContent = week.text;
     return p;
   }));
+}
+
+// What the week's average means for the target: the server decides, this says it.
+function verdictText(verdict) {
+  const kg = unit() === "kg";
+  const values = {
+    rate: verdict.lost_lb != null ? weightText(Math.abs(verdict.lost_lb)) : "", wanted: kg ? `${fmt1(0.5)}\u2060–\u2060${fmt1(0.9)}\u00a0kg` : "1\u2060–\u20602\u00a0lb", slow: kg ? `${fmt1(0.2)}\u00a0kg` : "0.5\u00a0lb",
+    target: verdict.target_low === verdict.target_high ? fmt(verdict.target_low) : `${fmt(verdict.target_low)}–${fmt(verdict.target_high)}`,
+    need: 4, before: verdict.mornings_before, now: verdict.mornings,
+  };
+  const down = verdict.lost_lb > 0;
+  if (verdict.kind === "early") return ["", say("Too early to judge: it takes {need} morning weigh-ins in both weeks, and there are {before} and {now}.", values)];
+  if (verdict.so_far && verdict.adjust) return ["look", down ? say("Down {rate} a week so far. See what the whole week says before changing the target.", values) : say("Up {rate} a week so far. See what the whole week says before changing the target.", values)];
+  const moved = verdict.lost_lb ? (down ? say("Down {rate} a week.", values) : say("Up {rate} a week.", values)) : say("No change in the average.");
+  const [tone, rest] = {
+    water: ["", say("The first week of a cut is mostly water, so no change.")],
+    good: ["good", say("Right in the {wanted} to aim for, so no change.", values)],
+    fair: ["good", say("A little under {wanted} and fine, so no change.", values)],
+    slow: ["look", say("Slow, no change yet. A second week in a row under {slow} would mean 100 to 200 kcal less.", values)],
+    trim: ["act", say("Under {slow} two weeks in a row: eat 100 to 200 kcal less, {target} a day.", values)],
+    low: ["act", say("Slow two weeks in a row, but the target is low already. Don't eat less: walk more, or weigh what you estimate.")],
+    fast: ["act", say("Faster than is good for the muscle: eat 100 to 200 kcal more, {target} a day.", values)],
+    steady: ["good", say("Holding steady.")],
+    "drifting down": verdict.adjust ? ["act", say("Two weeks in a row: eat 100 to 200 kcal more, {target} a day.", values)] : ["look", say("No change yet.")],
+    "drifting up": verdict.adjust ? ["act", say("Two weeks in a row: eat 100 to 200 kcal less, {target} a day.", values)] : ["look", say("No change yet.")],
+  }[verdict.kind];
+  return [tone, `${moved} ${rest}`];
 }
 
 const daysAgo = (d) => {
@@ -737,138 +819,6 @@ function drawChecks() {
   $("checks-box").open = data.checks.some((check) => check.level === "error");
 }
 
-// --- weight chart ----------------------------------------------------------------
-
-function weightSummary(goalLb) {
-  const { slope_lb_week: slope, goal_date: goal, maintenance } = data.weights;
-  const parts = [];
-  const rate = { weight: weightText(Math.abs(slope || 0)) };
-  if (slope == null) parts.push(say("Too few weigh-ins yet for a weekly rate."));
-  else if (Math.abs(inUnit(slope)) < 0.05) parts.push(say("Your weight is holding steady."));
-  else parts.push(slope < 0 ? say("You're losing {weight} a week.", rate) : say("You're gaining {weight} a week.", rate));
-  if (goal && goalLb) {
-    const when = { month: "long", day: "numeric", ...(goal.slice(0, 4) === data.today.slice(0, 4) ? {} : { year: "numeric" }) };
-    parts.push(say("At this rate you reach {goal} around {day}.", { goal: weightText(goalLb, 0), day: dayLabel(goal, when) }));
-  }
-  if (maintenance.ready) parts.push(say("You burn about {kcal} kcal a day.", { kcal: fmt(Math.round(maintenance.likely / 10) * 10) }));
-  else if (turkish()) parts.push(say("Not enough yet to work out what you burn a day."));
-  else parts.push(`Not enough yet to work out what you burn a day: ${maintenance.reason}.`);
-  return parts.join(" ");
-}
-
-function drawWeight() {
-  const container = $("weight-chart");
-  container.replaceChildren();
-  const w = data.weights;
-  // The chart is drawn in the owner's unit throughout.
-  const points = w.points.map(([d, lb]) => ({ d, value: inUnit(lb) }));
-  const rolling = new Map(w.rolling.map(([d, lb]) => [d, inUnit(lb)]));
-  const goalLb = data.targets.goal_kg ? data.targets.goal_kg * 2.20462 : null;
-  const last = points[points.length - 1];
-  if (last) {
-    const left = goalLb ? rolling.get(last.d) - inUnit(goalLb) : null;
-    const values = { average: `${fmt1(rolling.get(last.d))} ${unit()}`, goal: goalLb && weightText(goalLb, 0), left: fmt1(left) };
-    if (!goalLb) $("weight-sub").textContent = say("Morning weigh-ins. 7-day average {average}.", values);
-    else if (left > 0) $("weight-sub").textContent = say("Morning weigh-ins. 7-day average {average}; goal {goal}, {left} to go.", values);
-    else $("weight-sub").textContent = say("Morning weigh-ins. 7-day average {average}; the {goal} goal is reached.", values);
-  } else {
-    $("weight-sub").textContent = say("No morning weigh-ins yet.");
-  }
-  $("weight-progress").textContent = last ? weightSummary(goalLb) : "";
-  $("weight-notes").replaceChildren();
-  legend($("weight-legend"), [["dot", css("--series-1"), say("Morning weigh-in")], ["line", css("--series-2"), say("7-day average")], ["dot", css("--muted"), say("Note, listed below")]]);
-  table($("weight-table"), [[say("Date"), false], [say("Weigh-in ({unit})", { unit: unit() }), true], [say("7-day average"), true]],
-    points.map((p) => [dayLabel(p.d), fmt1(p.value), fmt1(rolling.get(p.d))]));
-  if (!points.length) return;
-
-  const width = Math.max(280, container.clientWidth);
-  const height = 220;
-  const m = { left: 40, right: 44, top: 22, bottom: 24 };
-  const first = points[0].d;
-  const end = data.today > last.d ? data.today : last.d;
-  const days = Math.max(6, (parseDay(end) - parseDay(first)) / 864e5);
-  const values = points.map((p) => p.value);
-  const lo = Math.floor(Math.min(...values) - 0.5);
-  const hi = Math.ceil(Math.max(...values) + 0.5);
-  const x = (d) => m.left + ((parseDay(d) - parseDay(first)) / 864e5 / days) * (width - m.left - m.right);
-  const y = (value) => m.top + (1 - (value - lo) / (hi - lo)) * (height - m.top - m.bottom);
-  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": say("Morning weight and its 7-day average") }, container);
-
-  for (const tick of niceTicks(lo, hi, 4)) {
-    svg("line", { x1: m.left, x2: width - m.right, y1: y(tick), y2: y(tick), class: "grid-line" }, root);
-    text(root, m.left - 6, y(tick) + 4, tick.toLocaleString(locale()), "axis-label", "end");
-  }
-  const stepX = Math.max(1, Math.ceil(days / 4));
-  for (let i = 0; i <= days; i += stepX) {
-    const d = addDays(first, i);
-    text(root, x(d), height - 6, dayLabel(d, { month: "short", day: "numeric" }), "axis-label", "middle");
-  }
-
-  const avg = points.filter((p) => rolling.has(p.d)).map((p) => [x(p.d), y(rolling.get(p.d))]);
-  if (avg.length > 1) {
-    svg("polyline", { points: avg.map((p) => p.join(",")).join(" "), fill: "none", stroke: css("--series-2"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, root);
-  }
-  for (const p of points) {
-    svg("circle", { cx: x(p.d), cy: y(p.value), r: 4.5, fill: css("--series-1"), stroke: css("--surface"), "stroke-width": 2 }, root);
-  }
-  const lastAvg = rolling.get(last.d);
-  if (lastAvg != null) text(root, x(last.d) + 8, y(lastAvg) + 4, fmt1(lastAvg), "label");
-
-  // Notes along the top: things that move the scale.
-  const notes = [...data.events.map((e) => ({ d: e.date, text: e.short })), ...data.salty_days.map((s) => ({ d: s.date, text: say("Salty: {foods}", { foods: s.foods.join(", ") }) }))]
-    .filter((n) => n.d >= first && n.d <= end);
-  const byDay = new Map();
-  for (const n of notes) byDay.set(n.d, [...(byDay.get(n.d) || []), n.text]);
-  for (const [d] of byDay) svg("circle", { cx: x(d), cy: 8, r: 4, class: "event" }, root);
-  // The same notes in words, newest first: a dot alone doesn't say what happened.
-  $("weight-notes").replaceChildren(...[...byDay].sort(([a], [b]) => b.localeCompare(a)).slice(0, 6).map(([d, lines]) => {
-    const li = document.createElement("li");
-    const day = document.createElement("span");
-    day.className = "day";
-    day.textContent = dayLabel(d, { month: "short", day: "numeric" });
-    const what = document.createElement("span");
-    what.textContent = lines.join("; ");
-    li.append(day, what);
-    return li;
-  }));
-
-  const cross = svg("line", { y1: m.top - 8, y2: height - m.bottom, class: "crosshair", visibility: "hidden" }, root);
-  const tip = tooltip(container);
-  const hit = svg("rect", { x: m.left, y: 0, width: width - m.left - m.right, height, class: "hit", tabindex: 0 }, root);
-  const dates = [...new Set([...points.map((p) => p.d), ...byDay.keys()])].sort();
-  const show = (d) => {
-    const px = x(d);
-    cross.setAttribute("x1", px);
-    cross.setAttribute("x2", px);
-    cross.setAttribute("visibility", "visible");
-    const scale = container.clientWidth / width;
-    tip.show(px * scale, m.top * scale + 20, (t) => {
-      tipLine(t, "t-date", dayLabel(d));
-      const point = points.find((p) => p.d === d);
-      if (point) tipRow(t, css("--series-1"), `${fmt1(point.value)} ${unit()}`, say("weigh-in"));
-      if (rolling.has(d)) tipRow(t, css("--series-2"), `${fmt1(rolling.get(d))} ${unit()}`, say("7-day average"));
-      for (const note of byDay.get(d) || []) tipLine(t, "t-note", note.length > 120 ? `${note.slice(0, 117)}...` : note);
-    });
-  };
-  const nearest = (clientX) => {
-    const box = root.getBoundingClientRect();
-    const px = ((clientX - box.left) / box.width) * width;
-    return dates.reduce((best, d) => (Math.abs(x(d) - px) < Math.abs(x(best) - px) ? d : best), dates[0]);
-  };
-  hit.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
-  hit.addEventListener("pointerleave", () => { tip.hide(); cross.setAttribute("visibility", "hidden"); });
-  let focusIndex = dates.length - 1;
-  hit.addEventListener("focus", () => show(dates[focusIndex]));
-  hit.addEventListener("blur", () => { tip.hide(); cross.setAttribute("visibility", "hidden"); });
-  hit.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowLeft") focusIndex = Math.max(0, focusIndex - 1);
-    else if (e.key === "ArrowRight") focusIndex = Math.min(dates.length - 1, focusIndex + 1);
-    else return;
-    e.preventDefault();
-    show(dates[focusIndex]);
-  });
-}
-
 // --- calories chart ----------------------------------------------------------------
 
 function drawCalories() {
@@ -905,7 +855,7 @@ function drawCalories() {
   const width = Math.max(280, container.clientWidth);
   const height = 220;
   const m = { left: 40, right: 12, top: 16, bottom: 24 };
-  const max = Math.max(target ? target * 1.2 : 1000, ...logged.map((d) => byDay.get(d).kcal));
+  const max = Math.max(target ? Math.max(...days.map(targetOn)) * 1.2 : 1000, ...logged.map((d) => byDay.get(d).kcal));
   const ticks = niceTicks(0, max, 4);
   const top = Math.max(max, ticks[ticks.length - 1]); // the last tick can be below the highest day
   const band = (width - m.left - m.right) / days.length;
@@ -950,8 +900,12 @@ function drawCalories() {
     hit.addEventListener("focus", show);
     hit.addEventListener("blur", hide);
   });
-  // The target, drawn last so it reads over the bars. Its label is in the legend, clear of them.
-  if (target) svg("line", { x1: m.left, x2: width - m.right, y1: y(target), y2: y(target), class: "ref-line" }, root);
+  // The target, drawn last so it reads over the bars. Its label is in the legend, clear of them. Each day
+  // has the one it had then: a cut's days keep the cut's.
+  if (target) {
+    const steps = days.map((d, i) => `${i ? "L" : "M"}${m.left + band * i},${y(targetOn(d))} H${m.left + band * (i + 1)}`);
+    svg("path", { d: steps.join(" "), class: "ref-line", fill: "none" }, root);
+  }
 }
 
 // --- logging from the page --------------------------------------------------------
@@ -962,7 +916,7 @@ function replyInTurkish(name, result) {
     if (result.error) return say("Not logged. If it isn't in your food list, add the calories: Apple: 95");
     return say("Logged: {items}.", { items: result.data.logged.map((item) => `${item.text}, ${fmt(item.kcal)} kcal`).join("; ") });
   }
-  if (["log_event", "fix_entry", "training_plan", "exercise_setup"].includes(name)) return result.error ? say("That didn't work.") : say("Saved.");
+  if (["log_event", "fix_entry", "training_plan", "exercise_setup", "set_phase", "log_waist"].includes(name)) return result.error ? say("That didn't work.") : say("Saved.");
   if (name === "move_entries") return result.error ? say("Nothing moved. Check the days and the time.") : say("Moved.");
   return result.error ? say("That didn't work.") : say("Removed.");
 }
@@ -972,7 +926,9 @@ async function runTool(name, args, reply = $("log-reply")) {
   reply.textContent = "…";
   try {
     const result = await api("/api/tool", { method: "POST", body: JSON.stringify({ name, arguments: args }) });
-    reply.textContent = turkish() ? replyInTurkish(name, result) : result.text;
+    // The server answers to be heard; a form that was saved needs one word.
+    const form = ["fix_entry", "training_plan", "exercise_setup", "set_phase"].includes(name) && !result.error;
+    reply.textContent = form ? say("Saved.") : turkish() ? replyInTurkish(name, result) : result.text;
     reply.classList.toggle("error", !!result.error);
     if (!result.error) writing()?.classList.remove("editing");
     await load();

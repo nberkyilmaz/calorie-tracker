@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-from . import corrections, machines, moving, notes, plan
+from . import corrections, machines, moving, notes, phases, plan, waist
 from .analytics import Targets
 from .lifts import KINDS, classify, is_assisted
 from .service import CLEARABLE, Reply, Tracker
@@ -54,7 +54,7 @@ FOOD_ITEM = {
 ENTRY_ID = {
     "type": "string",
     "description": (
-        "'last' for the latest food, 'last weigh-in', 'last night', 'last set', 'last workout' or 'last note' for the others, "
+        "'last' for the latest food, 'last weigh-in', 'last night', 'last set', 'last workout', 'last note' or 'last waist' for the others, "
         "or the number from day_summary with detail: '140' for a food, 'w16' for a weigh-in, 'g12' a gym set, 'g12.2' the second set in it."
     ),
 }
@@ -216,6 +216,25 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["weight"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+    {
+        "name": "log_waist",
+        "title": "Log the waist",
+        "description": (
+            "Log a waist measurement, at the navel, every two to four weeks: slower than the scale and not moved by water. Says how "
+            "it moved since the last one, the waist against the height and the BMI. Don't ask for it more often than that."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "waist": NUMBER,
+                "unit": {"type": "string", "enum": ["cm", "in"], "description": "cm if left out."},
+                "date": DATE,
+                "note": {"type": "string"},
+            },
+            "required": ["waist"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "log_sleep",
@@ -435,7 +454,8 @@ TOOLS: list[dict[str, Any]] = [
                 "carbs_g": NUMBER,
                 "fibre_g": NUMBER,
                 "weight": {**NUMBER, "description": "For a weigh-in or a gym set. Grams of food go in grams."},
-                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "waist": {**NUMBER, "description": "For a waist measurement."},
+                "unit": {"type": "string", "enum": ["lb", "kg", "cm", "in"]},
                 "kind": {
                     "type": "string", "enum": ["morning", "daytime", "other", *KINDS],
                     "description": "For a weigh-in: morning, daytime or other. For a gym set: work, warm-up or drop.",
@@ -513,8 +533,9 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Weekly review",
         "description": (
             "The week (Monday to Sunday) so far or a past week: average calories logged and likely, days "
-            "over or well under, protein and fibre, the weekly weight average against the week before, "
-            "the two-week rule (no drop in two weeks means trim 100 to 200 kcal), workouts, notes."
+            "over or well under, protein and fibre, the weekly weight average against the week before and the verdict on it "
+            "(1 to 2 lb lost is right; two weeks in a row under 0.5 means trim 100 to 200 kcal; over 2 means add them), "
+            "workouts, notes. Give the verdict as it is said here, don't suggest a change of your own."
         ),
         "inputSchema": {"type": "object", "properties": {"date": {**DATE, "description": "Any day in the week wanted."}}},
         "annotations": {"readOnlyHint": True},
@@ -523,9 +544,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "progress",
         "title": "Weight progress",
         "description": (
-            "The weight trend: last weigh-in, 7-day average, smoothed trend, rate per week, when the goal "
-            "comes at that rate, and the owner's real maintenance worked out from their own intake and "
-            "weight once there are two weeks of data."
+            "The weight trend: last weigh-in, 7-day average, smoothed trend, rate per week, when each goal "
+            "comes at that rate, and the owner's real maintenance worked out from their own intake and morning "
+            "weigh-ins, as a range that is still settling until there are four weeks of data."
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True},
@@ -565,6 +586,31 @@ TOOLS: list[dict[str, Any]] = [
                 "clear": {
                     "type": "array", "items": {"type": "string", "enum": list(CLEARABLE)}, "description": "Targets to remove.",
                 },
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "set_phase",
+        "title": "Cut and maintenance",
+        "description": (
+            "The long plan: a cut to a weight, then maintenance, each with a daily target of its own, and the date it is all for. "
+            "Without arguments, says where they are in it and whether it is on time. Give kind and what changes. start 'today' "
+            "begins a phase and switches the daily target to its own: only when they say they are switching."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": [phases.CUT, phases.MAINTAIN]},
+                "start": {"type": "string", "description": "When it began: 'today' or YYYY-MM-DD. Leave out for one that comes later."},
+                "goal_weight": {**NUMBER, "description": "For a cut, the weight it ends at; for maintenance, the one to hold."},
+                "unit": {"type": "string", "enum": ["lb", "kg"]},
+                "kcal": {"type": "integer", "description": "Its daily target."},
+                "kcal_low": {"type": "integer", "description": "The range around it that is fine."},
+                "kcal_high": {"type": "integer"},
+                "milestone_date": {"type": "string", "description": "The date it is for: YYYY-MM-DD, or YYYY-MM when only the month is known."},
+                "milestone_name": {"type": "string"},
+                "clear": {"type": "array", "items": {"type": "string", "enum": ["phases", "milestone"]}},
             },
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
@@ -724,7 +770,7 @@ async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
 
 FIX_NUMBERS = (
     "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g", "weight", "sets", "reps", "hours", "feel",
-    "minutes", "set",
+    "minutes", "set", "waist",
 )
 FIX_LISTS = ("plates_per_side", "set_list")
 FIX_WORDS = ("about", "food", "unit", "kind", "exercise", "asleep", "awake", "text", "start", "end", "date")
@@ -765,6 +811,13 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "log_weight": lambda t, a: t.log_weight(
         _number(a, "weight") if a.get("weight") is not None else _required(a, "weight"),
         a.get("unit"), a.get("kind"), a.get("date"), a.get("time"), a.get("note"),
+    ),
+    "log_waist": lambda t, a: waist.log_waist(
+        t, _number(a, "waist") if a.get("waist") is not None else _required(a, "waist"), a.get("unit"), a.get("date"), a.get("note"),
+    ),
+    "set_phase": lambda t, a: phases.set_phase(
+        t, a.get("kind"), a.get("start"), _number(a, "goal_weight"), a.get("unit"), _number(a, "kcal"), _number(a, "kcal_low"),
+        _number(a, "kcal_high"), a.get("milestone_date"), a.get("milestone_name"), _listed(a.get("clear")),
     ),
     "log_sleep": lambda t, a: t.log_sleep(
         a.get("asleep") or None, a.get("awake") or None, _number(a, "hours"), _number(a, "feel"), a.get("date"), a.get("note"),

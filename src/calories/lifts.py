@@ -482,8 +482,20 @@ def build(
             maxes = [set_max(name, s["lb"], s["reps"]) for s in (first, last)]
             if None not in maxes:
                 change = round(maxes[1] - maxes[0], 1)
+        # The best set of each day, and the days it was better than ever before.
+        history, best_dates, record = [], [], None
+        for day in dates:
+            best = best_set(name, [s for s in done if s["date"] == day])
+            value_then = set_max(name, best["lb"], best["reps"])
+            history.append({"date": day, "lb": best["lb"], "reps": best["reps"], "max": round(value_then, 1) if value_then is not None else None})
+            power = strength(name, best["lb"], best["reps"])
+            if record is not None and power > record:
+                best_dates.append(day)
+            record = power if record is None else max(record, power)
+        latest = [run for row in rows if row["date"] == dates[-1] for run in runs(row) if run["kind"] != WARM_UP]
         add(
             name, status="logged", best_weight=top["lb"], best_reps=top["reps"], best_date=top["date"],
+            history=history, best_dates=best_dates, last_sets=latest,
             last_date=dates[-1], estimated_max=round(value, 1) if value is not None else None,
             best_text=describe_set(name, top["lb"], top["reps"], unit), assisted=is_assisted(name),
             sessions=len(dates), change=change,

@@ -48,6 +48,19 @@ class Targets:
     unit: str = "lb"  # what weights are said and shown in, on the scale and in the gym; they are stored in lb
     language: str | None = None  # what the owner speaks, when it isn't English: "tr"
     extras: list[str] = field(default_factory=lambda: list(EXTRAS))
+    phases: list[dict] = field(default_factory=list)  # in order: see phases.py
+    milestone: dict | None = None
+
+    def phase(self, day: date) -> dict | None:
+        """The phase a day is in: the last one that had begun."""
+        begun = [phase for phase in self.phases if phase.get("started") and phase["started"] <= day.isoformat()]
+        return begun[-1] if begun else None
+
+    def kcal_on(self, day: date) -> int:
+        """The target a day had: a day of the cut is judged by the cut's, also once it is over."""
+        phase = self.phase(day)
+        begun = [phase for phase in self.phases if phase.get("started")]
+        return phase["kcal"] if phase and phase is not begun[-1] and phase.get("kcal") else self.kcal
 
     def weight(self, lb: float) -> str:
         return f"{lb / LB_PER_KG:.1f} kg" if self.unit == "kg" else f"{lb:.1f} lb"
@@ -106,10 +119,13 @@ def targets_from(settings: dict[str, str]) -> Targets:
     if settings.get("extras"):  # "gym,sleep", or "none"
         wanted = {part.strip() for part in settings["extras"].split(",")}
         targets.extras = [extra for extra in EXTRAS if extra in wanted]
-    try:
-        targets.limits = json.loads(settings.get("weekly_limits") or "[]")
-    except ValueError:
-        targets.limits = []
+    def read(key: str, empty: Any) -> Any:
+        try:
+            return json.loads(settings.get(key) or "null") or empty
+        except ValueError:
+            return empty
+
+    targets.limits, targets.phases, targets.milestone = read("weekly_limits", []), read("phases", []), read("milestone", None)
     return targets
 
 
@@ -172,6 +188,15 @@ def day_totals(entries: Iterable[Row], day_rows: Iterable[Row] = ()) -> dict[dat
     return totals
 
 
+def behind_on_protein(day: dict[str, Any], targets: Targets) -> bool:
+    """Most of the calories are used, and at this pace the day ends short of protein."""
+    if not targets.chosen or not targets.protein_low or not day.get("kcal"):
+        return False
+    target = targets.kcal_on(_day(day["date"]))
+    used = day["kcal"] / target
+    return used >= 0.75 and (day.get("protein_g") or 0) / min(used, 1.0) < targets.protein_low
+
+
 # --- weight ------------------------------------------------------------------
 
 
@@ -232,46 +257,80 @@ def average_between(points: list[tuple[date, float]], start: date, end: date) ->
 # --- maintenance ---------------------------------------------------------------
 
 
+FIRST_WEEK = 7  # days: at the start of a cut the scale drops by water, not by what was eaten
+SETTLED = 28  # days of data before the estimate is said as one number
+
+
 @dataclass
 class Maintenance:
     ready: bool
     reason: str = ""
     logged: float | None = None  # from the logged (rounded-up) intake
     likely: float | None = None  # from the likely intake
-    days: int = 0
+    low: int | None = None  # the likely one with what the scale's ups and downs leave open, to the nearest 50
+    high: int | None = None
+    settled: bool = False  # four weeks of data: until then, it is said as a range
+    days: int = 0  # with food logged, after the first week
     weigh_ins: int = 0
+    since: str | None = None
     slope_lb_week: float | None = None
+
+
+def _line(points: list[tuple[date, float]]) -> tuple[float, float] | None:
+    """The change per day through some weigh-ins, and how unsure that is (its standard error)."""
+    if len(points) < 5 or (points[-1][0] - points[0][0]).days < 7:
+        return None
+    xs = [(d - points[0][0]).days for d, _ in points]
+    ys = [lb for _, lb in points]
+    mean_x, mean_y = sum(xs) / len(xs), sum(ys) / len(ys)
+    spread = sum((x - mean_x) ** 2 for x in xs)
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / spread
+    off = sum((y - mean_y - slope * (x - mean_x)) ** 2 for x, y in zip(xs, ys))
+    return slope, math.sqrt(off / (len(xs) - 2) / spread)
 
 
 def maintenance(
     totals: dict[date, DayTotal],
     points: list[tuple[date, float]],
     end: date,
-    window_days: int = 21,
-    min_days: int = 14,
+    start: date | None = None,
+    window_days: int = SETTLED,
+    min_days: int = 7,
 ) -> Maintenance:
-    """What the body actually burns: average intake, plus whatever the weight trend says
-    the intake was short by (1 kg of change is about 7,700 kcal)."""
-    start = end - timedelta(days=window_days - 1)
-    logged = [t for d, t in totals.items() if start <= d <= end and t.entries]
-    weights = [(d, lb) for d, lb in points if start <= d <= end]
-    slope = slope_lb_per_week(points, end, window_days)
-    if len(logged) < min_days or slope is None:
+    """What the body actually burns: average intake, plus whatever the weight trend says the intake was short
+    by (1 kg of change is about 7,700 kcal). Morning weigh-ins only (`points`), and without the first week after
+    `start`, the day the cut began or else the first day logged."""
+    logged_days = sorted(d for d, t in totals.items() if t.entries and d <= end)
+    if not logged_days:
+        return Maintenance(False, f"needs {min_days} logged days (has 0)")
+    begins = (start or logged_days[0]) + timedelta(days=FIRST_WEEK)
+    all_data = [d for d in logged_days if d >= begins]
+    since = max(begins, end - timedelta(days=window_days - 1))
+    logged = [totals[d] for d in all_data if d >= since]
+    # The morning after the last day still weighs what was eaten on it.
+    weights = [(d, lb) for d, lb in points if since <= d <= end + timedelta(days=1)]
+    line = _line(weights)
+    about = {"days": len(all_data), "weigh_ins": len(weights), "since": begins.isoformat()}
+    if len(logged) < min_days or line is None:
         need = []
         if len(logged) < min_days:
-            need.append(f"{min_days} logged days (has {len(logged)})")
-        if slope is None:
-            need.append("5 morning weigh-ins a week or more apart" if len(weights) < 5 else "a longer weigh-in span")
-        return Maintenance(False, "needs " + " and ".join(need), days=len(logged), weigh_ins=len(weights))
-    kg_per_day = slope / LB_PER_KG / 7
-    burn = -kg_per_day * KCAL_PER_KG
+            need.append(f"{min_days} logged days after the first week (has {len(logged)})")
+        if line is None:
+            need.append("5 morning weigh-ins after it" if len(weights) < 5 else "a longer weigh-in span")
+        return Maintenance(False, "needs " + " and ".join(need), **about)
+    slope, unsure = line
+    burn = -slope / LB_PER_KG * KCAL_PER_KG
+    likely = sum(t.likely_mid for t in logged) / len(logged) + burn
+    give = max(100.0, 1.3 * unsure / LB_PER_KG * KCAL_PER_KG)
     return Maintenance(
         True,
-        days=len(logged),
-        weigh_ins=len(weights),
         logged=sum(t.kcal for t in logged) / len(logged) + burn,
-        likely=sum(t.likely_mid for t in logged) / len(logged) + burn,
-        slope_lb_week=slope,
+        likely=likely,
+        low=int(round((likely - give) / 50) * 50),
+        high=int(round((likely + give) / 50) * 50),
+        settled=len(all_data) >= SETTLED and (weights[-1][0] - weights[0][0]).days >= SETTLED - FIRST_WEEK,
+        slope_lb_week=slope * 7,
+        **about,
     )
 
 
@@ -282,6 +341,98 @@ def goal_date(trend_lb: float | None, goal_kg: float | None, slope: float | None
     if to_lose <= 0:
         return None
     return from_day + timedelta(weeks=to_lose / -slope)
+
+
+# --- the verdict on a week -----------------------------------------------------
+
+MORNINGS = 4  # weigh-ins a week needs to be compared
+SLOW, WANTED, FAST = 0.5, 1.0, 2.0  # lb lost in a week
+LOWEST_TARGET = 1500  # never suggest going under this
+
+
+@dataclass
+class Verdict:
+    """What this week's average against last week's means for the target. `kind`:
+
+    'early'    too few weigh-ins in one of the two weeks
+    'water'    the first full week of a cut: what went is mostly water
+    'good'     lost 1 to 2 lb; 'fair' 0.5 to 1. No change.
+    'slow'     lost under 0.5 lb, for one week. No change yet.
+    'trim'     the second slow week in a row: 100 to 200 kcal less. 'low' when that would be too little food.
+    'fast'     lost over 2 lb: 100 to 200 kcal more
+    'steady', 'drifting down', 'drifting up': the same while holding a weight; `adjust` when it is the second week of it
+    """
+
+    kind: str
+    lost_lb: float | None = None  # a week, going by the days that were weighed
+    before_lb: float | None = None  # the week before that
+    mornings: int = 0  # this week's
+    mornings_before: int = 0
+    target_low: int | None = None  # what the target would become
+    target_high: int | None = None
+    adjust: bool = False
+    so_far: bool = False  # the week isn't over: nothing is changed on half of one
+
+
+def _week_mean(points: list[tuple[date, float]], start: date) -> tuple[float, float, int]:
+    """(average weight, the middle of the days it was weighed on, how many)"""
+    inside = [(d, lb) for d, lb in points if start <= d <= start + timedelta(days=6)]
+    if not inside:
+        return 0.0, 0.0, 0
+    return sum(lb for _, lb in inside) / len(inside), sum((d - start).days for d, _ in inside) / len(inside), len(inside)
+
+
+def _lost(points: list[tuple[date, float]], start: date) -> float | None:
+    """What was lost from the week before to this one, per week. The first days of a week are closer to the last
+    one than a whole week is, so the averages alone would make half a week look slow."""
+    (week, middle, n), (before, middle_before, n_before) = _week_mean(points, start), _week_mean(points, start - timedelta(days=7))
+    return round((before - week) * 7 / (7 + middle - middle_before), 1) if min(n, n_before) >= MORNINGS else None
+
+
+def verdict(points: list[tuple[date, float]], start: date, targets: Targets, complete: bool = True) -> Verdict | None:
+    """None when there is no target to judge, or the goal is reached and no phase says what comes next."""
+    if not targets.chosen:
+        return None
+    (week, _, n), n_before = _week_mean(points, start), _week_mean(points, start - timedelta(days=7))[2]
+    phase = targets.phase(start + timedelta(days=6))
+    holding = bool(phase) and phase["kind"] == "maintain"
+    if n and not phase and targets.goal_kg and week <= targets.goal_kg * LB_PER_KG:
+        return None
+    lost, lost_before = _lost(points, start), _lost(points, start - timedelta(days=7))
+    if lost is None:
+        return Verdict("early", mornings=n, mornings_before=n_before)
+    said = Verdict("good", lost, lost_before, n, n_before, so_far=not complete)
+
+    def change(less: bool) -> None:
+        by = (-200, -100) if less else (100, 200)
+        said.target_low, said.target_high = (targets.kcal + step for step in by)
+        said.adjust = True
+
+    if holding:
+        # A pound either way is the scale. Twice the same way is the food.
+        said.kind = "steady" if abs(lost) < WANTED else "drifting down" if lost > 0 else "drifting up"
+        if said.kind != "steady" and lost_before is not None and abs(lost_before) >= SLOW and (lost_before > 0) == (lost > 0):
+            change(less=lost < 0)
+        return said
+    began = date.fromisoformat(phase["started"]) if phase else None
+    if lost > FAST:
+        if began and start - timedelta(days=7) < began + timedelta(days=FIRST_WEEK):
+            said.kind = "water"
+        else:
+            said.kind = "fast"
+            change(less=False)
+    elif lost >= WANTED:
+        said.kind = "good"
+    elif lost >= SLOW:
+        said.kind = "fair"
+    elif lost_before is not None and lost_before < SLOW:
+        said.kind = "trim" if targets.kcal - 100 >= LOWEST_TARGET else "low"
+        if said.kind == "trim":
+            change(less=True)
+            said.target_low = max(said.target_low, LOWEST_TARGET)
+    else:
+        said.kind = "slow"
+    return said
 
 
 # --- the week ----------------------------------------------------------------
@@ -295,6 +446,7 @@ class Week:
     logged_days: int = 0
     avg_kcal: float | None = None
     avg_likely: float | None = None
+    target: int | None = None  # the days' own: a week of the cut is judged by the cut's
     over_target: list[date] = field(default_factory=list)
     far_under: list[date] = field(default_factory=list)
     protein_days: int = 0
@@ -304,7 +456,6 @@ class Week:
     avg_weight: float | None = None
     weigh_ins: int = 0
     previous_avg_weight: float | None = None
-    two_weeks_ago_avg_weight: float | None = None
     workouts: list[Row] = field(default_factory=list)
     events: list[Row] = field(default_factory=list)
     slope_lb_week: float | None = None
@@ -316,12 +467,7 @@ class Week:
             return None
         return self.avg_weight - self.previous_avg_weight
 
-    @property
-    def stalled(self) -> bool | None:
-        """The log's own rule: no drop in the weekly average over two weeks means trim 100 to 200."""
-        if self.avg_weight is None or self.two_weeks_ago_avg_weight is None:
-            return None
-        return self.avg_weight >= self.two_weeks_ago_avg_weight
+    verdict: Verdict | None = None
 
 
 def week_review(
@@ -344,8 +490,9 @@ def week_review(
         week.avg_kcal = sum(t.kcal for t in days) / len(days)
         week.avg_likely = sum(t.likely_mid for t in days) / len(days)
         if targets.chosen:
-            week.over_target = [t.date for t in days if t.kcal > targets.kcal]
-            week.far_under = [t.date for t in days if t.likely_high < targets.kcal - FAR_UNDER]
+            week.target = round(sum(targets.kcal_on(t.date) for t in days) / len(days))
+            week.over_target = [t.date for t in days if t.kcal > targets.kcal_on(t.date)]
+            week.far_under = [t.date for t in days if t.likely_high < targets.kcal_on(t.date) - FAR_UNDER]
         with_protein = [t for t in days if t.protein_g is not None]
         week.protein_days = len(with_protein)
         if with_protein:
@@ -357,12 +504,12 @@ def week_review(
             week.avg_fibre = sum(with_fibre) / len(with_fibre)
     week.avg_weight, week.weigh_ins = average_between(points, start, last)
     week.previous_avg_weight, _ = average_between(points, start - timedelta(days=7), start - timedelta(days=1))
-    week.two_weeks_ago_avg_weight, _ = average_between(points, start - timedelta(days=14), start - timedelta(days=8))
+    week.verdict = verdict(points, start, targets, complete)
     week.workouts = [w for w in workouts if start <= _day(w["date"]) <= last and not w.get("deleted_at")]
     week.events = [e for e in events if start <= _day(e["date"]) <= last and not e.get("deleted_at")]
     week.slope_lb_week = slope_lb_per_week(points, min(last, today))
-    trend = ema_trend(points)
-    week.goal = goal_date(trend[-1][1] if trend else None, targets.goal_kg, week.slope_lb_week, today)
+    average = rolling_average(points)
+    week.goal = goal_date(average[-1][1] if average else None, targets.goal_kg, week.slope_lb_week, today)
     return week
 
 

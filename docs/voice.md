@@ -17,6 +17,7 @@ and fibre when it can, and never eat exercise back.
 | `find_food` | "How much is 150 grams of the Greek yoghurt?" | Looks in your own list first. |
 | `save_food` | "The label says 90 per 125 grams, 13 protein" | Or a rule of thumb, with basis "estimate". |
 | `log_weight` | "168.6 this morning" | Morning weigh-ins feed the trend; others are kept but not used. A second morning weigh-in on the same day replaces the first; one not said to be the morning's is kept beside it. |
+| `log_waist` | "My waist is 90 centimetres" / "35 and a half inches" | At the navel, every two to four weeks. Says how it moved, the waist against your height, and the BMI. |
 | `log_sleep` | "Slept from 1 to 8:30, felt like a 4" | Goes on the day you woke up. One night a day: saying more about it changes the same night. Hours alone are fine, and hours with the times when you were awake for part of it. |
 | `log_workout` | "Leg day, from 6 to 7:15" | Never eaten back. A gym session joins the sets already logged that day, so there is one a day. Say when it was or how long it took, or leave it to when the sets were logged. |
 | `log_lifts` | "Bench, three sets of eight at 135" | Total weight, or what is on each side, in the unit the log is in unless the other is said. Sets that differ, warm-ups and drop sets go into one entry ("95 for 10 to warm up, then 135 for 8, 8 and 7"). Each exercise goes under push, pull, legs or shoulders by its name, which can be said in Turkish ("Göğüs presi, 40 kiloyla 3 set 8 tekrar"). No weight needed for chin-ups, pull-ups, dips and push-ups; on an assisted machine, say how much it helps. Sets that are logged already aren't saved twice; say "again" if you did them again. Answers with the estimated one-rep max, a new best, the gap to the goal. |
@@ -29,8 +30,9 @@ and fibre when it can, and never eat exercise back.
 | `move_entries` | "Move that session to yesterday" / "Everything after 11 pm belongs to Thursday" | The gym session with its sets and training notes, or everything logged from a time on or up to one. Joins the session the other day has. |
 | `remove_entry` | "Take the cookie off" / "Delete that note" | The same. Soft delete. A gym workout takes its sets with it. |
 | `what_fits` | "What can I still have?" | Your own foods, protein first when you're short, skipping anything past a weekly limit. |
-| `weekly_review` | "How was my week?" | Includes the two-week rule: no drop in the weekly average means trim 100 to 200. |
-| `progress` | "How's my weight going?" | Trend, rate, goal date, and real maintenance after two weeks of logs. |
+| `weekly_review` | "How was my week?" | With a verdict: 1 to 2 lb lost is right, two weeks in a row under 0.5 means trim 100 to 200 kcal, over 2 means add them. |
+| `progress` | "How's my weight going?" | Trend, rate, the day each goal comes, and what you really burn, as a range until there are four weeks of data. |
+| `set_phase` | "I'm cutting to 150, then maintenance at 2,100" / "It's for next September" / "I'm starting maintenance today" | The long plan and whether it is on time. Starting a phase switches the daily target. |
 | `friend_message` | "The message for my friend" | Your exact format. Ask for the Spanish list and the model translates. |
 | `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" / "Show my weight in kilos" / "My day ends at 5 am" / "I'm 180 cm" / "Take my target away" | Time zones by city. Without a daily target, the day's total is said and shown alone; after about two weeks `progress` says what you burn, to choose one from. |
 | `about_me` | (the model calls it at the start) | Rules, profile, targets, saved meals. |

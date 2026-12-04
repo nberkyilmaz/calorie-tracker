@@ -133,7 +133,7 @@ function drawPlan() {
 // The latest gym sessions, each with its sets and a way to put it under another day.
 function drawSessions() {
   // A line for each exercise, with its sets under each other.
-  const exercises = (sets) => {
+  const exercises = (sets, bests) => {
     const byName = new Map();
     for (const s of sets) byName.set(s.exercise, [...(byName.get(s.exercise) || []), s]);
     const list = el("dl");
@@ -141,7 +141,9 @@ function drawSessions() {
       const row = el("div");
       const lines = el("dd");
       lines.append(...own.flatMap((s) => s.runs.map((run) => runLine(name, run))));
-      row.append(el("dt", "", exerciseName(name)), lines);
+      const title = el("dt", "", exerciseName(name));
+      if (bests.includes(name)) title.append(" ", el("span", "badge", say("New best")));
+      row.append(title, lines);
       return row;
     }));
     return list;
@@ -157,7 +159,7 @@ function drawSessions() {
     head.append(el("div", "", ""), move);
     head.firstChild.append(el("strong", "", sessionName(session.summary)));
     item.append(head, el("div", "detail", [dayLabel(session.date), lengthText(session)].filter(Boolean).join(" · ")));
-    if (session.sets.length) item.appendChild(exercises(session.sets));
+    if (session.sets.length) item.appendChild(exercises(session.sets, session.bests));
 
     const form = el("form");
     form.hidden = true;
@@ -195,8 +197,58 @@ function setText(lift) {
   return `${loadText(lift.best_weight)} × ${lift.best_reps}`;
 }
 
+// What opens under a lift: how it moved, and a form for the machine and the weight for next time.
+function fillLift(node, lift) {
+  node.replaceChildren();
+  const moved = (lift.history || []).filter((point) => point.max != null);
+  if (moved.length > 1) {
+    const chart = el("div", "chart");
+    node.append(el("p", "sub", say("The most you could likely lift once, by session.")), chart);
+    lineChart(chart, moved.map((point) => ({ d: point.date, value: inUnit(point.max), label: `${loadText(point.lb)} × ${point.reps}` })), {
+      title: say("Estimated max of {exercise} over time", { exercise: exerciseName(lift.name) }),
+      reference: lift.goal ? { value: inUnit(lift.goal), label: say("goal {goal}", { goal: weightText(lift.goal, 0) }) } : null,
+    });
+  } else if (lift.history?.length > 1) {
+    const list = el("dl", "past");
+    for (const point of [...lift.history].reverse()) {
+      const row = el("div");
+      row.append(el("dt", "", dayLabel(point.date, { month: "short", day: "numeric" })), el("dd", "", `${point.reps} × ${point.lb > 0 ? loadText(point.lb) : say("bodyweight")}`));
+      list.appendChild(row);
+    }
+    node.appendChild(list);
+  }
+  const on = lift.machine || {};
+  if (machineText(on)) node.appendChild(el("p", "sub", machineText(on)));
+  const shown = (lb) => (lb == null ? "" : Math.round(inUnit(lb) * 100) / 100);
+  const number = (value) => { const input = box("input", value ?? "", "number"); input.inputMode = "decimal"; input.step = "any"; return input; };
+  const [weight, sets, reps, empty] = [number(shown(on.next_lb)), number(on.next_sets), number(on.next_reps), number(shown(on.start_lb))];
+  const machine = box("input", on.machine || "", "text");
+  const form = el("form", "stacked thirds");
+  form.append(
+    field(say("Next time ({unit})", { unit: unit() }), weight), field(say("Sets"), sets), field(say("Reps"), reps),
+    field(say("Machine"), machine, true), field(say("Empty ({unit})", { unit: unit() }), empty),
+  );
+  const row = el("div", "buttons");
+  const reply = el("div", "reply");
+  reply.setAttribute("aria-live", "polite");
+  row.appendChild(button(say("Save"), "small"));
+  if (on.next_lb != null || on.next_reps) row.appendChild(button(say("Clear next time"), "small", () => runTool("exercise_setup", { exercise: lift.name, clear: ["next"] }, reply)));
+  form.append(row, reply);
+  form.addEventListener("input", () => form.classList.add("editing"));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const args = { exercise: lift.name, unit: unit() };
+    for (const [key, input] of [["next_weight", weight], ["next_sets", sets], ["next_reps", reps], ["start_weight", empty]]) if (input.value !== "") args[key] = Number(input.value);
+    if (machine.value.trim()) args.machine = machine.value.trim();
+    runTool("exercise_setup", args, reply);
+  });
+  node.appendChild(form);
+}
+
 // Push, pull, legs and shoulders, in the order the server gives: the biggest compound lift first.
 function drawLifts() {
+  if (writing("lifts")) return;
+  const open = new Set([...document.querySelectorAll("#lifts details[open]")].map((node) => node.dataset.lift));
   const shortDay = (d) => dayLabel(d, { month: "short", day: "numeric" });
   $("gym-notes").replaceChildren(...data.gym.notes.map((note) => {
     const box = el("div", "gym-note");
@@ -205,41 +257,56 @@ function drawLifts() {
   }));
 
   const drawLift = (lift) => {
-    const box = el("div", "lift");
+    const card = el("div", "lift");
     const name = el("div", "name");
-    name.appendChild(el("span", "", exerciseName(lift.name)));
+    const title = el("span", "", exerciseName(lift.name));
+    name.appendChild(title);
+    if (lift.best_dates?.includes(data.today)) title.append(" ", el("span", "badge", say("New best")));
     if (lift.status === "planned") name.appendChild(el("span", "tag", say("Planned")));
     else if (lift.estimated_max != null) name.appendChild(el("span", "", weightText(lift.estimated_max, 0)));
-    box.appendChild(name);
+    card.appendChild(name);
     if (lift.goal) {
       const meter = el("div", "meter");
       const fill = el("span");
       fill.style.width = `${Math.min(100, ((lift.estimated_max || 0) / lift.goal) * 100)}%`;
       meter.appendChild(fill);
-      box.appendChild(meter);
-    }
-    const parts = {
-      logged: () => [say("Best set {set} on {day}", { set: setText(lift), day: shortDay(lift.best_date) })],
-      goal: () => [say("No sets logged yet")],
-      planned: () => [lift.next_text ? say("No sets logged yet") : say("From your note, no sets logged yet")],
-      "warmed up": () => [say("Only warm-ups so far")],
-      "in words": () => [say("Done on {day}, not saved as sets yet", { day: shortDay(lift.last_date) })],
-    }[lift.status]();
-    if (lift.goal) {
       const gap = lift.goal - (lift.estimated_max || 0);
       const goal = fmt(inUnit(lift.goal));
-      if (lift.estimated_max == null) parts.push(say("goal {goal}", { goal: weightText(lift.goal, 0) }));
-      else if (gap > 0) parts.push(say("{gap} to your {goal} goal", { gap: weightText(gap, 0), goal }));
-      else parts.push(say("your {goal} goal is reached", { goal }));
+      card.append(meter, el("div", "detail", lift.estimated_max == null ? say("goal {goal}", { goal: weightText(lift.goal, 0) })
+        : gap > 0 ? say("{gap} to your {goal} goal", { gap: weightText(gap, 0), goal }) : say("your {goal} goal is reached", { goal })));
     }
-    box.appendChild(el("div", "detail", parts.join(" · ")));
-    if (lift.machine) {
-      const planned = nextText(lift.machine);
-      if (planned) box.appendChild(el("div", "detail next", say("Next time {what}", { what: planned })));
-      const on = machineText(lift.machine);
-      if (on) box.appendChild(el("div", "detail", on));
+    const logged = lift.status === "logged";
+    if (!logged) {
+      card.appendChild(el("div", "detail", {
+        goal: () => say("No sets logged yet"),
+        planned: () => (lift.next_text ? say("No sets logged yet") : say("From your note, no sets logged yet")),
+        "in words": () => say("Done on {day}, not saved as sets yet", { day: shortDay(lift.last_date) }),
+        "warmed up": () => say("Only warm-ups so far"),
+      }[lift.status]()));
     }
-    return box;
+    // Last time, the best one, and what is next.
+    const planned = lift.machine ? nextText(lift.machine) : "";
+    if (logged || planned) {
+      const row = el("div", "three");
+      const cell = (label, ...lines) => {
+        const node = el("div");
+        node.append(el("div", "label", label), ...lines);
+        row.appendChild(node);
+      };
+      if (logged) {
+        cell(say("Last time, {day}", { day: shortDay(lift.last_date) }), ...lift.last_sets.map((run) => runLine(lift.name, run)));
+        cell(say("Best, {day}", { day: shortDay(lift.best_date) }), el("div", "", setText(lift)));
+      }
+      cell(say("Next time"), planned ? el("div", "next", planned) : el("div", "none", "–"));
+      card.appendChild(row);
+    }
+    const more = el("details", "more");
+    more.append(el("summary", "", logged && lift.history.length > 1 ? say("Progress and next time") : say("Plan the next time")), el("div", "lift-more"));
+    more.dataset.lift = lift.name;
+    more.addEventListener("toggle", () => (more.open ? fillLift(more.lastChild, lift) : more.lastChild.replaceChildren()));
+    more.open = open.has(lift.name);
+    card.appendChild(more);
+    return card;
   };
 
   const following = data.training.next ? data.training.next.groups : [];

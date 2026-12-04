@@ -47,6 +47,10 @@
             <div class="hero"><span class="value" id="today-kcal">0</span><span class="of" id="today-of"></span></div>
             <div class="meter" id="today-meter" role="meter" aria-label="Calories against today's target"><span></span></div>
             <div class="meter-note" id="today-note"></div>
+            <p class="beside" id="today-week"></p>
+            <div class="hero second"><span class="value" id="protein-grams">0</span><span class="of" id="protein-of"></span></div>
+            <div class="meter" id="protein-meter" role="meter" aria-label="Protein against today's target"><span></span><i></i></div>
+            <p class="notice" id="protein-warning" hidden></p>
             <div class="tiles" id="today-tiles"></div>
             <dl class="facts" id="today-facts"></dl>
             <ul class="items" id="today-items"></ul>
@@ -83,8 +87,8 @@
             <section class="card week" aria-labelledby="week-title">
               <h2 id="week-title">This week and last week</h2>
               <p class="sub" id="week-sub"></p>
-              <table class="weeks" id="weeks"></table>
               <div id="week-notice"></div>
+              <table class="weeks" id="weeks"></table>
               <details class="more" id="week-more"><summary>In words</summary><div id="week-words"></div></details>
             </section>
           </div>
@@ -137,6 +141,29 @@
             <p class="plain" id="weight-progress"></p>
             <details class="table"><summary>Table</summary><table id="weight-table"></table></details>
           </section>
+
+          <div class="grid two">
+            <section class="card" aria-labelledby="phases-title">
+              <h2 id="phases-title">The long plan</h2>
+              <div id="phases"></div>
+              <div class="reply" id="phases-reply" aria-live="polite"></div>
+            </section>
+
+            <section class="card" aria-labelledby="waist-title">
+              <h2 id="waist-title">Waist and BMI</h2>
+              <p class="sub" id="waist-note"></p>
+              <div class="tiles three-wide" id="waist-tiles"></div>
+              <div class="chart" id="waist-chart"></div>
+              <form class="log" id="waist-form">
+                <label class="sr-only" for="waist-value">Waist</label>
+                <input type="number" id="waist-value" inputmode="decimal" step="any" min="0" placeholder="90">
+                <label class="sr-only" for="waist-unit">Unit</label>
+                <select id="waist-unit"><option value="cm">cm</option><option value="in">in</option></select>
+                <button class="primary" type="submit">Log</button>
+              </form>
+              <div class="reply" id="waist-reply" aria-live="polite"></div>
+            </section>
+          </div>
         </div>
       </div>
 
@@ -212,6 +239,7 @@
   <script src="tr.js"></script>
   <script src="app.js"></script>
   <script src="gym.js"></script>
+  <script src="weight.js"></script>
   <script src="notes.js"></script>
 </body>
 </html>

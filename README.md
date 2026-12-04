@@ -20,7 +20,7 @@ left for the day.
 
 ```mermaid
 flowchart LR
-  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(24 tools)" --> worker
+  phone["Voice chat on the phone"] -- "MCP over HTTPS<br/>(26 tools)" --> worker
   dash["Dashboard (phone or laptop)"] -- "/api, Bearer token" --> worker
   subgraph cf["Cloudflare, free plan"]
     worker["Python Worker<br/>src/worker.py"] --> d1[("D1 (SQLite)")]
@@ -38,12 +38,12 @@ flowchart LR
   review and real maintenance from your own intake and weight.
 - **One codebase, two stores.** The same Python runs on the laptop on SQLite and in the
   Worker on D1, behind a three-method `Store` interface.
-- **The dashboard** (`web/`) is one page with no libraries: today against the target, the
-  weigh-ins and their 7-day average with notes that explain a jump (starting creatine, the
-  first gym day, a salty meal), four weeks of calories with the likely range on each bar, the
-  weekly review, where the calories went, and the food list. A Gym tab has the training week (what
-  each day was, what is next), the split and the standing plan, the sessions, and every lift by push, pull, legs
-  and shoulders. A Notes tab lists every note there is.
+- **The dashboard** (`web/`) is one page with no libraries: today against the target with the week's average
+  beside it, protein with what is left, the weigh-ins and their 7-day average with notes that explain a jump
+  (starting creatine, the first gym day, a salty meal) and the goals with the day each comes at this rate, four
+  weeks of calories with the likely range on each bar, the weekly review with a verdict, where the calories went, and the food list. A Gym tab has the training week (what
+  each day was, what is next), the split and the standing plan, the sessions, and a card for every lift: last time,
+  the best, the next time, and its estimated max over the sessions. A Notes tab lists every note there is.
 - **Anything said can be corrected by voice** (`corrections.py`): a food, a weigh-in, a night, a gym
   set, a workout or a note, by "last" or by its number in the day's detail.
 - **A day can end at 5 am** (`clock.py`), so a set at 1 am counts for the evening it belongs to, and a day
@@ -52,6 +52,12 @@ flowchart LR
 - **The gym log knows the machines** (`machines.py`): what one weighs empty is kept, so "45 and 10 a side" is the same
   total every time. An entry holds sets that differ, and a warm-up never counts towards a best. The next day comes from
   the owner's own split (`rotation.py`), which a skipped or swapped day moves along.
+- **A verdict on the week** (`analytics.verdict`): this week's average weight against last week's, and what that
+  means for the target. It is careful on purpose: one slow week changes nothing, half a week never does, and it won't
+  suggest eating very little. What the owner burns a day is worked out from their own log and said as a range until there
+  are four weeks of it.
+- **A long plan** (`phases.py`): a cut to a weight, then maintenance with a target of its own, and the date it is all
+  for. A day is always judged by the target it had. The waist (`waist.py`) goes beside it, every few weeks.
 - **More than one person.** Each has a token and a database of their own, so the token alone says
   whose log it is. A log can be in lb or kg, in English or Turkish, and leave out the gym, sleep or
   the end-of-day message; the model is then offered only the tools that person uses.
@@ -74,7 +80,10 @@ flowchart LR
 | "168.6 this morning" | `log_weight`, with the 7-day average against last week |
 | "I weighed again after the bathroom, 168.2" | replaces the first, so one morning weigh-in counts |
 | "Slept from 1 to 8:30, felt like a 4" | `log_sleep`, on the day you woke up, with the week's average |
-| "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, your two-week rule |
+| "How was my week?" | averages, days over or well under, protein and fibre, the weight trend, and whether to change anything |
+| "My waist is 90 centimetres" | `log_waist`: how it moved, against your height, with the BMI |
+| "I'm cutting to 150, then holding on 2,100" | `set_phase`: both phases, when each comes, and whether you are on time |
+| "I'm starting maintenance" | `set_phase`: the daily target switches; the days before keep theirs |
 | "The message for my friend" | the end-of-day totals in your exact format |
 | "Bench, three sets of eight at 135" | `log_lifts`: estimated max, any new best, distance to your 225 goal |
 | "Move that gym session to yesterday" | `move_entries`: the session, its sets and its notes; or everything logged after a time |
@@ -93,7 +102,7 @@ The full list, and what is left to the model versus the server, is in [docs/voic
 Python 3.11 or newer. No packages.
 
 ```sh
-python -m unittest discover -s tests -t .            # 280 tests
+python -m unittest discover -s tests -t .            # 312 tests
 python cli.py import data/calorie-log.md --snapshot   # read an exported log into data/calories.db
 python cli.py backup                                 # a checked copy of the live database, in data/backups/
 python cli.py serve                                  # the connector and the dashboard on localhost

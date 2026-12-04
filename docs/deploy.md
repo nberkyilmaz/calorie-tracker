@@ -151,3 +151,5 @@ Or to a backup, however old:
 python cli.py restore-sql data/backups/calories-<date>.db        # writes data/restore.sql
 npx wrangler@4 d1 execute calorie-tracker --remote --file data/restore.sql
 ```
+
+Tables that are newer than the backup stay as they are.

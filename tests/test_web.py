@@ -9,13 +9,13 @@ from pathlib import Path
 from calories import lifts
 
 WEB = Path(__file__).resolve().parents[1] / "web"
-SCRIPTS = ("app.js", "gym.js", "notes.js")
+SCRIPTS = ("app.js", "gym.js", "weight.js", "notes.js")
 APP = "\n".join((WEB / name).read_text(encoding="utf-8") for name in SCRIPTS)
 LIST = (WEB / "tr.js").read_text(encoding="utf-8")
 STRING = r'"((?:[^"\\]|\\.)*)"'
 
 # Hidden from a Turkish speaker, or the same in both.
-ENGLISH_ONLY = {"In words", "Checks from the last import", "0", "."}
+ENGLISH_ONLY = {"In words", "Checks from the last import", "0", "90", "cm", "in", "."}
 
 
 def unquote(text):

@@ -4,7 +4,7 @@ workouts and notes.
 A row is named the way it is said ("last" for the latest food, "last weigh-in", "last set")
 or by its number in the day's detail, where a letter says what it is: 140 is a food, w16 a
 weigh-in, s2 a night, g12 a gym set (g12.2 the second set in it), x3 a workout, n5 a note,
-i4 a note from the imported log.
+i4 a note from the imported log, m1 a waist measurement.
 """
 
 from __future__ import annotations
@@ -13,20 +13,21 @@ import re
 from datetime import date
 from typing import Any
 
-from . import analytics, lifts, machines, moving, notes, sessions, sleep
+from . import analytics, lifts, machines, moving, notes, sessions, sleep, waist
 from .service import Reply, Tracker, body_pounds, day_name, drop_mornings
 from .store import Statement, one
 
-TABLES = {"": "entries", "w": "weigh_ins", "s": "sleep", "g": "lifts", "x": "workouts", "n": "events", "i": "notes"}
-NAMES = {"": "food", "w": "weigh-in", "s": "night", "g": "gym set", "x": "workout", "n": "note", "i": "note"}
+TABLES = {"": "entries", "w": "weigh_ins", "s": "sleep", "g": "lifts", "x": "workouts", "n": "events", "i": "notes", "m": "waist"}
+NAMES = {"": "food", "w": "weigh-in", "s": "night", "g": "gym set", "x": "workout", "n": "note", "i": "note", "m": "waist measurement"}
 SAID = [  # in this order: a "gym note" is a note, a "gym set" is a set
+    ("m", r"\bwaist\b|\bmeasurement\b"),
     ("n", r"\bnotes?\b|\bevents?\b"),
     ("w", r"weigh|\bweight\b|\bscale\b"),
     ("s", r"sleep|slept|\bnights?\b"),
     ("g", r"\bsets?\b|\blifts?\b"),
     ("x", r"workout|exercise|training|\bgym\b"),
 ]
-NUMBERED = re.compile(r"^([wsgxni]?)\s*#?\s*(\d+)(?:\.(\d+))?$")
+NUMBERED = re.compile(r"^([wsgxnim]?)\s*#?\s*(\d+)(?:\.(\d+))?$")
 LATEST = re.compile(r"^(?:the |my )?(?:last|latest|previous|most recent)\b")
 FOOD_FIELDS = ("food", "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g")
 HELP = "Ask for the day with detail to see the numbers, or say 'last' and what it is: 'last weigh-in'."
@@ -44,6 +45,8 @@ async def _guess(t: Tracker, changes: dict[str, Any]) -> str:
         return "g"
     if changes.get("about"):
         return "n"
+    if changes.get("waist") is not None:
+        return "m"
     if any(changes.get(key) is not None for key in ("start", "end", "minutes")):
         return "x"
     if changes.get("kind"):
@@ -100,6 +103,8 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
         workout, sets = await sessions.on(t.store, row["date"])
         if workout:
             statements.append(moving.rewrite(t, workout, [s for s in sessions.kept(sets) if s["id"] != row["id"]], sets, targets.unit))
+    elif letter == "m":
+        said = f"the waist of {row['cm']:g} cm"
     elif letter == "x":
         said = row["summary"]
         if sets := sessions.kept(await _sets_of(t, row)):
@@ -141,6 +146,7 @@ async def fix(t: Tracker, entry_id: Any, changes: dict[str, Any]) -> Reply:
         "x": ("text", "kcal", "start", "end", "minutes", "date"),
         "n": ("text", "about", "date"),
         "i": ("text",),
+        "m": ("waist", "text", "date"),
     }[letter]
     if not any(key in changes for key in useful):
         return Reply(f"Not changed: for a {NAMES[letter]}, give what changes ({', '.join(useful)}).", error=True)
@@ -151,7 +157,7 @@ async def fix(t: Tracker, entry_id: Any, changes: dict[str, Any]) -> Reply:
         await t.store.run("UPDATE notes SET text = ? WHERE id = ?", (text, row["id"]))
         return Reply(f"The note is changed: {text.rstrip('.')}.", {"id": f"i{row['id']}"})
     when = await t.day(changes["date"], exact=True) if "date" in changes else date.fromisoformat(row["date"])
-    return await {"w": _fix_weigh_in, "s": _fix_night, "g": _fix_set, "x": _fix_workout, "n": _fix_note}[letter](t, row, changes, when)
+    return await {"w": _fix_weigh_in, "s": _fix_night, "g": _fix_set, "x": _fix_workout, "n": _fix_note, "m": _fix_waist}[letter](t, row, changes, when)
 
 
 async def _changed(t: Tracker, letter: str, row: dict[str, Any], when: date, said: str) -> Reply:
@@ -177,6 +183,17 @@ async def _fix_weigh_in(t: Tracker, row: dict[str, Any], changes: dict[str, Any]
         statements.append(drop_mornings(when, t.stamp(), keep=row["id"]))
     await t.store.batch(statements)
     return await _changed(t, "w", row, when, f"{targets.weight(lb)} ({kind}), it was {targets.weight(row['lb'])} ({row['kind']})")
+
+
+async def _fix_waist(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
+    cm = waist.centimetres(changes["waist"], changes.get("unit")) if "waist" in changes else row["cm"]
+    if cm is None:
+        return Reply(f"Not changed: {changes['waist']:g} doesn't look like a waist in cm.", error=True)
+    await t.store.batch([
+        ("UPDATE waist SET deleted_at = ? WHERE date = ? AND deleted_at IS NULL AND id <> ?", (t.stamp(), when.isoformat(), row["id"])),
+        ("UPDATE waist SET cm = ?, note = ?, date = ? WHERE id = ?", (cm, changes.get("text", row["note"]), when.isoformat(), row["id"])),
+    ])
+    return await _changed(t, "m", row, when, f"{cm:g} cm, it was {row['cm']:g} cm")
 
 
 async def _fix_night(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:

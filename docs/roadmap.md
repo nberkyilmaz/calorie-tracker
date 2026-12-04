@@ -10,6 +10,8 @@ Done:
 - The evening nudge, built and off by default.
 - Markdown export that the importer reads back to the same totals.
 - Restaurant memory, amounts said as words, gym sets toward the lift goals.
+- The weekly verdict, maintenance as a range until it settles, phases with targets of their own and a milestone, the
+  waist with the BMI, protein with what is left, a card and a chart for every lift.
 - Sets that differ in one entry, with warm-ups and drop sets; machines that remember what they weigh; the owner's own split,
   a standing plan, and notes of four kinds with a list of all of them.
 - A day that ends at 5 am, one gym session a day with its start, end and length, moving things to another
@@ -22,8 +24,8 @@ Next:
 - **Sleep on the dashboard** once there are about two weeks of nights: last night under Today, the
   average in the weeks table, hours and bedtime as a chart in the Weight tab. Whether short nights go
   with days over the target needs a month or more.
-- **Real maintenance on the dashboard** once there are 14 logged days: the estimate from the
-  logged numbers and from the likely ones, side by side, and what the round-up rule costs.
+- **What the round-up rule costs**, once maintenance has settled: the estimate from the logged numbers and from the
+  likely ones, side by side.
 - **Turn the evening nudge on** (built, off until a ntfy topic is set; the push itself has not
   been tried end to end yet).
 - **Evals for the food parser.** The imported days are weighed, hand-checked entries: a test

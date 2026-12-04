@@ -10,7 +10,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import analytics, lifts, machines, notes, plan, rotation, sessions, sleep
+from . import analytics, lifts, machines, notes, phases, plan, rotation, sessions, sleep, waist
 from .analytics import DayTotal, Targets
 from .checks import expected_for
 from .clock import local_now, parse_day, today, week_start, zone_name
@@ -171,6 +171,8 @@ class Tracker:
         if problems:
             parts.append("Not logged: " + "; ".join(problems) + ".")
         parts.append(summary["text"])
+        if when == await self.today() and analytics.behind_on_protein(summary["data"], await self.targets()):
+            parts.append("Most of the day's calories are used and protein is behind, so make the rest lean: what_fits has ideas.")
         if limits:
             parts.append(limits)
         return Reply(
@@ -289,25 +291,28 @@ class Tracker:
             totals = await self.totals_between(when, when)
         total = totals.get(when, DayTotal(when))
         today = await self.today()
-        left = targets.kcal - total.kcal if targets.chosen else None
+        target = targets.kcal_on(when)
+        left = target - total.kcal if targets.chosen else None
         text = f"{day_name(when, today)}: {kcal_text(total.kcal)}"
         if left is None:
             text += " kcal."
         else:
-            text += f" of {kcal_text(targets.kcal)}, " + (f"{kcal_text(left)} left." if left >= 0 else f"{kcal_text(-left)} over.")
+            text += f" of {kcal_text(target)}, " + (f"{kcal_text(left)} left." if left >= 0 else f"{kcal_text(-left)} over.")
         if total.protein_g is not None:
             text += f" Protein {round(total.protein_g)} g"
             if targets.protein_low:
                 text += f" of {round(targets.protein_low)}"
                 if targets.protein_high and targets.protein_high != targets.protein_low:
                     text += f" to {round(targets.protein_high)}"
+                if (short := round(targets.protein_low) - round(total.protein_g)) > 0:
+                    text += f", {short} g to go"
             text += "."
         return {
             "text": text,
             "data": {
                 "date": when.isoformat(),
                 "kcal": total.kcal,
-                "target": targets.kcal if targets.chosen else None,
+                "target": target if targets.chosen else None,
                 "left": left,
                 "likely_low": total.likely_low,
                 "likely_high": total.likely_high,
@@ -462,9 +467,6 @@ class Tracker:
         if not data["entries"]:
             return Reply("Nothing logged today. Say what you ate and it's done.", data)
         text = line["text"]
-        protein = data["protein_g"] or 0
-        if targets.protein_low and protein < targets.protein_low:
-            text += f" Protein is {round(targets.protein_low - protein)} g short."
         if "friend" not in targets.extras:
             return Reply(text, data)
         message = (await self.friend_message()).data["message"]
@@ -687,6 +689,9 @@ class Tracker:
             "SELECT * FROM sleep WHERE date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY date", (start.isoformat(), end.isoformat())
         )
 
+    async def waists(self) -> list[dict[str, Any]]:
+        return await self.store.all("SELECT * FROM waist WHERE deleted_at IS NULL ORDER BY date, id")
+
     # --- lifts ---------------------------------------------------------------------------
 
     async def lift_goals(self) -> dict[str, float]:
@@ -844,6 +849,8 @@ class Tracker:
                 {
                     **{key: w[key] for key in ("id", "date", "summary", "started", "ended", "minutes", "timing")},
                     "sets": [{"exercise": s["exercise"], "runs": lifts.runs(s)} for s in sets if s["date"] == w["date"]],
+                    # The lifts that were better than ever before on that day.
+                    "bests": [x["name"] for x in gym["lifts"] if w["date"] in x.get("best_dates", [])],
                 }
                 for w in latest
             ],
@@ -991,6 +998,8 @@ class Tracker:
         events = [e for e in events if notes.kind_of(e) == "body"]
         week = analytics.week_review(when, today, totals, points, workouts, events, targets)
         text, data = speak_week(week, targets), week_data(week)
+        if targets.phases and when == today and (standing := await phases.plan_text(self)):
+            text += f" {standing}"
         if nights := await self.nights(start, start + timedelta(days=6)):
             average = sum(n["hours"] for n in nights) / len(nights)
             text += f" Slept {sleep.hours_text(average)} a night over {len(nights)} night{'s' if len(nights) != 1 else ''}"
@@ -1007,7 +1016,9 @@ class Tracker:
         trend = analytics.ema_trend(points)
         rolling = analytics.rolling_average(points)
         slope = analytics.slope_lb_per_week(points, today)
-        burn = analytics.maintenance(totals, points, today - timedelta(days=1))
+        cut = next((phase for phase in targets.phases if phase["kind"] == phases.CUT and phase.get("started")), None)
+        burn = analytics.maintenance(totals, points, today - timedelta(days=1), date.fromisoformat(cut["started"]) if cut else None)
+        outlook = await self.outlook(points)
         parts = []
         if not points:
             parts.append("No morning weigh-ins yet.")
@@ -1018,27 +1029,35 @@ class Tracker:
             parts.append(f"Changing {targets.weight(abs(slope))} a week {'down' if slope < 0 else 'up'}.")
         else:
             parts.append("Too few weigh-ins yet for a rate: it needs 5 mornings across a week.")
-        goal = analytics.goal_date(trend[-1][1] if trend else None, targets.goal_kg, slope, today)
-        if targets.goal_kg:
-            goal_lb = targets.goal_kg * analytics.LB_PER_KG
-            in_lb = f" ({goal_lb:.0f} lb)" if targets.unit == "lb" else ""
-            parts.append(f"Goal {targets.goal_kg:g} kg{in_lb}" + (f", around {goal:%b} {goal.day}, {goal.year} at this rate." if goal else "."))
-        if burn.ready:
-            parts.append(
-                f"Maintenance from your own data: about {round(burn.likely or 0, -1):,.0f} kcal "
-                f"(from the logged numbers {round(burn.logged or 0, -1):,.0f})."
-            )
-        else:
-            parts.append(f"Real maintenance: not yet, {burn.reason}.")
+        for at, goal in enumerate(outlook["goals"]):
+            kg = goal["lb"] / analytics.LB_PER_KG
+            weight = f"{kg:.1f} kg" if targets.unit == "kg" else f"{goal['lb']:.0f} lb ({kg:.0f} kg)"
+            name = "Goal" if at == 0 else "Then"
+            when = f", around {phases.long_day(goal['date'], today)} at this rate" if goal["date"] else ", reached" if goal["reached"] else ""
+            parts.append(f"{name} {weight}{when}.")
+        parts.append(maintenance_text(burn))
         data = {
             "points": [(d.isoformat(), lb) for d, lb in points],
             "trend": [(d.isoformat(), round(lb, 2)) for d, lb in trend],
             "rolling": [(d.isoformat(), round(lb, 2)) for d, lb in rolling],
             "slope_lb_week": slope,
-            "goal_date": goal.isoformat() if goal else None,
+            "goals": outlook["goals"],
             "maintenance": burn.__dict__,
         }
         return Reply(" ".join(parts), data)
+
+    async def outlook(self, points: list[tuple[date, float]] | None = None) -> dict[str, Any]:
+        """The week's average weight, and when each goal comes at the rate of the last three weeks."""
+        today, targets = await self.today(), await self.targets()
+        points = points if points is not None else await self.morning_points()
+        rolling = analytics.rolling_average(points)
+        average = rolling[-1][1] if rolling else None
+        slope = analytics.slope_lb_per_week(points, today)
+        goals = []
+        for lb in phases.goals_of(targets, today):
+            when = analytics.goal_date(average, lb / analytics.LB_PER_KG, slope, today)
+            goals.append({"lb": lb, "date": when.isoformat() if when else None, "reached": average is not None and average <= lb})
+        return {"average_lb": average, "slope_lb_week": slope, "goals": goals}
 
     async def what_fits(self, kcal_left: float | None = None, protein_short: float | None = None) -> Reply:
         today = await self.today()
@@ -1046,7 +1065,7 @@ class Tracker:
         total = (await self.totals_between(today, today)).get(today, DayTotal(today))
         if kcal_left is None and not targets.chosen:
             return Reply("There is no daily target, so nothing is left or over. Give kcal_left: how much the meal may have.", error=True)
-        left = kcal_left if kcal_left is not None else targets.kcal - total.kcal
+        left = kcal_left if kcal_left is not None else targets.kcal_on(today) - total.kcal
         if protein_short is None:
             protein_short = max(0.0, (targets.protein_low or 0) - (total.protein_g or 0))
         if left <= 0:
@@ -1103,6 +1122,10 @@ class Tracker:
             changes["gym_days"] = str(max(1, min(7, int(gym_days))))
         if target_kcal is not None:
             changes["target_kcal"] = str(int(target_kcal))
+            targets = await self.targets()
+            if current := targets.phase(await self.today()):
+                current["kcal"] = int(target_kcal)  # it is the target of the phase they are in
+                changes["phases"] = json.dumps(targets.phases)
         if protein_low is not None:
             high = protein_high if protein_high is not None else protein_low
             changes["protein_target_g"] = f"{protein_low:g}-{high:g}"
@@ -1123,7 +1146,7 @@ class Tracker:
                 await self.store.run("UPDATE profile SET value = REPLACE(value, ?, ?)", (f"{was:g} cm", f"{height_cm:g} cm"))
         if changes:
             await self.save_settings(changes)
-        said = ["Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items()) + "."] if changes else []
+        said = ["Saved: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items() if k != "phases") + "."] if changes else []
         if gone:
             said.append(f"Cleared: {', '.join(name.replace('_', ' ') for name in gone)}.")
         return Reply(" ".join(said), {**changes, **{CLEARABLE[name]: None for name in gone}})
@@ -1137,6 +1160,8 @@ class Tracker:
             lines.append(f"Protein {targets.protein_low:g} to {targets.protein_high or targets.protein_low:g} g.")
         if targets.goal_kg:
             lines.append(f"Goal weight {targets.goal_kg:g} kg.")
+        if targets.phases or targets.milestone:
+            lines.append(await phases.plan_text(self))
         if targets.height_cm:
             lines.append(f"Height {targets.height_cm:g} cm.")
         lines.append(f"Weights in {targets.unit}. Time zone {targets.zone}." + (f" The day ends at {targets.day_ends} am." if targets.day_ends else ""))
@@ -1176,6 +1201,12 @@ class Tracker:
                 "that day. Leave date out for something they just did. If something is under the wrong day, move_entries moves it. "
             )
         text += "Morning weigh-ins go in with log_weight; judge progress by the weekly average. "
+        text += "A waist measurement goes in with log_waist, every few weeks. "
+        if targets.phases or targets.goal_kg:
+            text += (
+                "set_phase holds the long plan, a cut and then maintenance with a target of its own: when they say they start "
+                "maintenance, it switches the daily target. "
+            )
         if nights:
             text += "How they slept goes in with log_sleep, not as a note. "
         others = ["a weigh-in", *(["a gym set", "a workout"] if gym else []), *(["a night"] if nights else [])]
@@ -1235,6 +1266,10 @@ class Tracker:
         last_week = analytics.week_review(today - timedelta(days=7), today, totals, points, workouts, events, targets)
         progress = await self.progress()
         gym = await self.gym()
+        outlook = await self.outlook(points)
+        judged = week.verdict if week.verdict and week.verdict.kind != "early" else last_week.verdict
+        eaten = totals.get(today, DayTotal(today))
+        behind = analytics.behind_on_protein(eaten.__dict__, targets)
         return {
             "today": today.isoformat(),
             "targets": {k: v for k, v in targets.__dict__.items()},
@@ -1247,6 +1282,21 @@ class Tracker:
                 for d, t in sorted(totals.items())
             ],
             "weights": progress.data,
+            "waist": await waist.overview(self, outlook["average_lb"]),
+            "plan": {
+                "phases": targets.phases, "current": targets.phase(today), "milestone": targets.milestone,
+                "weeks_away": phases.weeks_away(targets.milestone, today) if targets.milestone else None,
+                "weeks_to_spare": phases.weeks_to_spare(outlook, targets.milestone) if targets.milestone else None,
+                "reached": bool(outlook["goals"]) and outlook["goals"][0]["reached"],
+            },
+            "verdict": {**judged.__dict__, "week": "this" if judged is week.verdict else "last"} if judged else None,
+            "protein": {
+                "behind": behind,
+                "ideas": [
+                    {"food": pick.food["name"], "amount": pick.amount_text, "kcal": round(pick.kcal), "protein_g": round(pick.protein_g or 0)}
+                    for pick in analytics.what_fits(foods, targets.kcal_on(today) - eaten.kcal, (targets.protein_low or 0) - (eaten.protein_g or 0))[:2]
+                ] if behind and targets.kcal_on(today) > eaten.kcal else [],
+            },
             "events": [{**event, "short": short_note(event["text"])} for event in events],
             "salty_days": [{"date": d, "foods": foods_eaten} for d, foods_eaten in sorted(salty.items())],
             "workouts": workouts,
@@ -1359,12 +1409,50 @@ def week_data(week: analytics.Week) -> dict[str, Any]:
         "weigh_ins": week.weigh_ins,
         "previous_avg_weight": week.previous_avg_weight,
         "change": week.change,
-        "stalled": week.stalled,
+        "verdict": week.verdict.__dict__ if week.verdict else None,
         "workouts": [w["summary"] for w in week.workouts],
         "events": [{"date": e["date"], "text": e["text"]} for e in week.events],
         "slope_lb_week": week.slope_lb_week,
         "goal_date": week.goal.isoformat() if week.goal else None,
     }
+
+
+def maintenance_text(burn: analytics.Maintenance) -> str:
+    """What the owner burns a day: one number after four weeks, a range until then."""
+    if not burn.ready:
+        return f"Real maintenance: not yet, {burn.reason}."
+    if burn.settled:
+        return (
+            f"Maintenance from your own data: about {round(burn.likely or 0, -1):,.0f} kcal "
+            f"(from the logged numbers {round(burn.logged or 0, -1):,.0f})."
+        )
+    return (
+        f"Maintenance from your own data: {burn.low:,} to {burn.high:,} kcal, still settling. It has {burn.days} of "
+        f"{analytics.SETTLED} days, without the first week of the cut."
+    )
+
+
+def verdict_text(verdict: analytics.Verdict, targets: Targets) -> str:
+    """What the week's average means for the target, said outright."""
+    kg = targets.unit == "kg"
+    wanted, slow, fast = ("0.5 to 0.9 kg", "0.2 kg", "0.9 kg") if kg else ("1 to 2 lb", "0.5 lb", "2 lb")
+    rate = f"{targets.weight(abs(verdict.lost_lb))} a week {'down' if verdict.lost_lb > 0 else 'up'}" if verdict.lost_lb else "no change"
+    if verdict.so_far and verdict.adjust:
+        return f"So far {rate}: {'slow' if verdict.kind == 'trim' else 'fast' if verdict.kind == 'fast' else verdict.kind}, so see what the whole week says before changing the target."
+    new = f"{verdict.target_low:,} to {verdict.target_high:,}" if verdict.adjust and verdict.target_low != verdict.target_high else f"{verdict.target_high:,}" if verdict.adjust else ""
+    return {
+        "early": f"Too early for a verdict: it needs {analytics.MORNINGS} morning weigh-ins in both weeks, and has {verdict.mornings_before} and {verdict.mornings}.",
+        "water": "Verdict: the first week of a cut is mostly water, so no change.",
+        "good": f"Verdict: {rate}, right in the {wanted} to aim for, so no change.",
+        "fair": f"Verdict: {rate}, a little under {wanted} and fine, so no change.",
+        "slow": f"Verdict: {rate}, slow, no change yet. A second week in a row under {slow} would mean trimming 100 to 200 kcal.",
+        "trim": f"Verdict: under {slow} two weeks in a row, so trim 100 to 200 kcal: {new} a day.",
+        "low": f"Verdict: under {slow} two weeks in a row, but {targets.kcal:,} is low already. Don't eat less: walk more, or weigh what is estimated.",
+        "fast": f"Verdict: {rate}, faster than {fast}, so add 100 to 200 kcal: {new} a day.",
+        "steady": "Verdict: holding steady.",
+        "drifting down": f"Verdict: drifting down{f' two weeks in a row, so add 100 to 200 kcal: {new} a day' if verdict.adjust else ', no change yet'}.",
+        "drifting up": f"Verdict: drifting up{f' two weeks in a row, so trim 100 to 200 kcal: {new} a day' if verdict.adjust else ', no change yet'}.",
+    }[verdict.kind]
 
 
 def speak_week(week: analytics.Week, targets: Targets) -> str:
@@ -1376,7 +1464,7 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
         parts.append(
             f"{week.logged_days} day{'s' if week.logged_days != 1 else ''} logged, averaging {kcal_text(week.avg_kcal)}"
             + (f", likely about {kcal_text(week.avg_likely)}" if week.avg_likely and abs(week.avg_likely - week.avg_kcal) >= 25 else "")
-            + (f" against {kcal_text(targets.kcal)}." if targets.chosen else ".")
+            + (f" against {kcal_text(week.target)}." if week.target else ".")
         )
         if week.over_target:
             parts.append(f"Over target on {len(week.over_target)}: " + ", ".join(f"{d:%a}" for d in week.over_target) + ".")
@@ -1400,16 +1488,12 @@ def speak_week(week: analytics.Week, targets: Targets) -> str:
         if week.change is not None:
             line += f", {'down' if week.change < 0 else 'up'} {targets.weight_number(abs(week.change))} from the week before"
         parts.append(line + ".")
-    if not targets.chosen:
-        pass  # the two-week rule is about the target
-    elif week.stalled is True:
-        parts.append("The average hasn't dropped in two weeks: by the rule, trim 100 to 200 kcal.")
-    elif week.stalled is False:
-        parts.append("Lower than two weeks ago, so the target stays.")
+    if week.verdict and (judged := verdict_text(week.verdict, targets)):
+        parts.append(judged)
     if week.workouts:
         parts.append(f"{len(week.workouts)} workout{'s' if len(week.workouts) != 1 else ''}: " + "; ".join(w["summary"] for w in week.workouts) + ".")
     if week.events:
         parts.append("Notes: " + "; ".join(short_note(e["text"]) for e in week.events) + ".")
-    if week.goal:
+    if week.goal and not targets.phases:  # the phases say it themselves
         parts.append(f"At this rate the goal comes around {week.goal:%b} {week.goal.day}.")
     return " ".join(parts)

@@ -109,3 +109,28 @@ They are one text now, without a date, changed where it stands.
 
 **D27. Notes have four kinds.** Two show somewhere (on the weight chart, with the lifts) and two only in the
 list. A note from before kinds were kept says by its first words which it is.
+
+**D28. The verdict would rather wait.** The old rule looked for no drop in two weeks. The new one says every
+week what the average means: 1 to 2 lb lost is right, over 2 is too fast, and under 0.5 is slow. One slow week is
+water as often as not, so only the second in a row suggests eating less, and never less than 1,500 kcal.
+A week needs four morning weigh-ins to be compared.
+
+**D29. Weeks are compared by the days that were weighed.** On a Thursday, this week's average stands for Monday to
+Thursday and last week's for all of it: five and a half days apart, not seven. The averages alone made a good week
+look slow until Sunday, so the loss is scaled to a week, and nothing is suggested before the week is over.
+
+**D30. What is burned a day is a range until it settles.** The estimate is intake plus what the scale says it was
+short by. In the first week of a cut the scale drops by water, which would count as 1,000 kcal a day that nobody
+burned, so that week is left out. The range comes from how much the mornings scatter around the line, and it
+becomes one number after four weeks of data.
+
+**D31. A phase is a target with a beginning.** Starting maintenance switches the daily target, and the days
+before it are still judged by the cut's, in the chart and in the review. Nothing switches by itself: the app says the
+goal is reached and the owner starts the next phase.
+
+**D32. The waist is asked for rarely.** It moves slowly and a tape is imprecise, so a second measurement within two
+weeks is kept with a word about waiting, and nothing reminds anyone daily. BMI and waist to height are shown
+together because either alone misleads someone who lifts.
+
+**D33. Reading never writes.** A test calls everything that only reads, twice, and compares the whole database
+before and after. It is there because asking about an exercise once cleared what was saved for it.

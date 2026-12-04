@@ -310,8 +310,7 @@ class NudgeTest(unittest.TestCase):
     def test_the_note(self):
         _, tracker = fresh()
         note = run(tracker.evening_note())
-        self.assertTrue(note.text.startswith("Today: 1,180 of 2,000, 820 left. Protein 80 g of 110 to 140."))
-        self.assertIn("Protein is 30 g short.", note.text)
+        self.assertTrue(note.text.startswith("Today: 1,180 of 2,000, 820 left. Protein 80 g of 110 to 140, 30 g to go."))
         self.assertIn("For your friend: Today's totals: calories = 1,180", note.text)
 
     def test_nothing_logged(self):

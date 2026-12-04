@@ -199,6 +199,17 @@ CREATE TABLE IF NOT EXISTS exercises (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+-- The waist at the navel, every few weeks.
+CREATE TABLE IF NOT EXISTS waist (
+  id INTEGER PRIMARY KEY,
+  date TEXT NOT NULL,
+  cm REAL NOT NULL,
+  note TEXT,
+  source TEXT NOT NULL DEFAULT 'voice',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  deleted_at TEXT
+);
+
 -- Nights. One belongs to the day the owner woke up, however late they went to bed.
 CREATE TABLE IF NOT EXISTS sleep (
   id INTEGER PRIMARY KEY,
