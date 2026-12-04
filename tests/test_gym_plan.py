@@ -149,7 +149,11 @@ class MachineTest(Case):
     def test_reading_changes_nothing(self):
         self.assertEqual(self.call("exercise_setup", exercise="squat").text, "Nothing is saved for squat.")
         self.call("exercise_setup", exercise="squat", note="Rack at 12")
-        self.assertEqual(self.call("exercise_setup", exercise="squat").text, "Saved so far for squat: Rack at 12.")
+        for _ in range(3):
+            self.assertEqual(self.call("exercise_setup", exercise="squat").text, "Saved so far for squat: Rack at 12.")
+        self.assertIn("Saved already for squat: Rack at 12.", self.call("exercise_setup", exercise="squat", note="Rack at 12").text)
+        self.call("exercise_setup", exercise="squat", goal_weight=300)
+        self.assertEqual(self.rows("SELECT name, note FROM exercises"), [{"name": "squat", "note": "Rack at 12"}])
 
 
 class RotationTest(unittest.TestCase):

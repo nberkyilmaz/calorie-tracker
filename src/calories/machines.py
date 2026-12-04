@@ -158,14 +158,15 @@ async def setup(t: Tracker, exercise: str, changes: Row) -> Reply:
         goals[name] = round(analytics.pounds(float(changes["goal_weight"]), unit), 1)
     if goals.get(name) != goal:
         await t.save_settings({"lift_goals": json.dumps(goals)})
-    changed = new != {field: (before or {}).get(field) for field in FIELDS} or goals.get(name) != goal
-    if any(value is not None for value in new.values()) and changed:
+    differs = new != {field: (before or {}).get(field) for field in FIELDS}
+    changed = differs or goals.get(name) != goal
+    if differs and any(value is not None for value in new.values()):
         await t.store.run(
             f"INSERT INTO exercises (name, {', '.join(FIELDS)}, updated_at) VALUES (?, {', '.join('?' for _ in FIELDS)}, ?) "
             f"ON CONFLICT (name) DO UPDATE SET {', '.join(f'{f} = excluded.{f}' for f in FIELDS)}, updated_at = excluded.updated_at",
             (name, *(new[field] for field in FIELDS), t.stamp()),
         )
-    elif before:
+    elif differs:  # the last thing that was saved for it is cleared
         await t.store.run("DELETE FROM exercises WHERE name = ?", (name,))
     said = [f"on the {text}" if new["machine"] else text for text in [machine_text(new, targets)] if text]
     if planned := next_text(new, targets):
