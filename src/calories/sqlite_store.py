@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Sequence
 
-from .store import SCHEMA_PATH, Statement
+from .store import MIGRATIONS, SCHEMA_PATH, Statement, schema_statements
 
 
 class SqliteStore:
@@ -20,7 +21,13 @@ class SqliteStore:
         self.connection.execute("PRAGMA foreign_keys = ON")
 
     def create_schema(self) -> None:
+        """The tables that are missing, and the columns a file from before a migration is missing."""
         self.connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            for statement in schema_statements(path):
+                added = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", statement)
+                if not added or added[2] not in {row["name"] for row in self.connection.execute(f"PRAGMA table_info({added[1]})")}:
+                    self.connection.execute(statement)
         self.connection.commit()
 
     async def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:

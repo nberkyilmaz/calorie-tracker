@@ -73,3 +73,21 @@ it passes on what it heard. The page turns the name back into Turkish.
 **D18. No target is a target too.** A new log used to count against a made-up 2,000 until the owner chose
 a number. Someone who doesn't know theirs would eat to it. Now only totals are said and shown until there
 is a target, and the log works out what they burn, which is where a good one comes from.
+
+**D19. The day ends when the owner says it does.** A gym session that runs past midnight belongs to the
+evening it started. The hour is a setting, midnight unless it is changed, and a night logged earlier than
+that ends the day too. The date on the calendar, said at 1 am, means the same evening: models fill in
+the date even when they are told to leave it out. Only moving something takes the date literally.
+
+**D20. One gym session a day, written from its sets.** Sets made a session by themselves, and telling the
+chat about the workout made a second one. Now both go into the same one, in either order. Its name is what
+the owner called it plus what the sets show they also trained, and it is written again after every change.
+The same line of sets isn't saved twice, but one more set like the last is, because that is how people log
+between sets.
+
+**D21. Times that were said win over times that were logged.** A session logged set by set has a start, an
+end and a length without anyone saying them. One told afterwards doesn't, so those are marked as coming
+from the log, and whatever the owner says replaces them.
+
+**D22. Databases change first, and only by adding.** Every migration adds columns or tables. The old code
+runs on the new database, so a bad deploy is undone with `wrangler rollback` and the data stays where it is.

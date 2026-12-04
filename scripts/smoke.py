@@ -86,6 +86,7 @@ def main() -> int:
         ("what_fits", {"kcal_left": 300, "protein_short": 25}),
         ("friend_message", {"date": "2026-11-25"}),
         ("about_me", {}),
+        ("lift_progress", {"day": "next"}),
     ]
     if args.write:
         calls += [

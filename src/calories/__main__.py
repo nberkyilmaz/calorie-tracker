@@ -16,7 +16,7 @@ from .checks import Finding
 from .importer import import_text
 from .parse import Log
 from .sqlite_store import SqliteStore
-from .store import render, schema_statements
+from .store import migrations_done, render, schema_statements
 from .text import short_date
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     back.add_argument("--out", type=Path, default=DATA / "backups")
     back.add_argument("--tries", type=int, default=5, help="the network may not be up yet when a schedule runs this")
 
+    put_back = commands.add_parser("restore-sql", help="turn a backup into SQL that puts it back over a D1 database")
+    put_back.add_argument("backup", type=Path, help="data/backups/calories-<date>.db")
+    put_back.add_argument("--out", type=Path, default=DATA / "restore.sql")
+
     serve = commands.add_parser("serve", help="run the connector and the dashboard on this machine")
     serve.add_argument("--db", type=Path, default=DEFAULT_DB)
     serve.add_argument("--port", type=int, default=8787)
@@ -80,11 +84,25 @@ def main(argv: list[str] | None = None) -> int:
             ("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", pair)
             for pair in chosen
         ])
-        args.out.write_bytes(("".join(f"{statement};\n" for statement in schema_statements()) + settings.lstrip()).encode("utf-8"))
+        args.out.write_bytes(("".join(f"{statement};\n" for statement in [*schema_statements(), *migrations_done()]) + settings.lstrip()).encode("utf-8"))
         print(f"Wrote {_shown(args.out)}")
         return 0
     if args.command == "backup":
         return _backup(args)
+    if args.command == "restore-sql":
+        from .backup import BackupError, restore
+
+        if not args.backup.is_file():
+            print(f"No backup at {_shown(args.backup)}")
+            return 2
+        try:
+            statements = restore(args.backup)
+        except BackupError as error:
+            print(error)
+            return 2
+        args.out.write_bytes(render(statements).encode("utf-8"))
+        print(f"Wrote {_shown(args.out)}: {len(statements)} statements")
+        return 0
     if args.command == "serve":
         from .local import serve as run_server
 
@@ -187,7 +205,7 @@ def _seed_sql(args: argparse.Namespace) -> int:
     log, findings, statements = import_text(text, args.log.name, year=args.year)
     body = render(statements)
     if args.schema:
-        body = "".join(statement + ";\n" for statement in schema_statements()) + body
+        body = "".join(statement + ";\n" for statement in [*schema_statements(), *migrations_done()]) + body
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(body.encode("utf-8"))  # LF only: CRLF would end up inside stored text
     print(report(log, findings, args.log))

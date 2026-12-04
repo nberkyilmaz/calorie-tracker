@@ -12,7 +12,7 @@ import re
 from datetime import date
 from typing import Any
 
-from . import analytics, lifts, sleep
+from . import analytics, lifts, moving, sessions, sleep
 from .service import Reply, Tracker, body_pounds, day_name, drop_mornings
 from .store import Statement, one
 
@@ -41,6 +41,8 @@ async def _guess(t: Tracker, changes: dict[str, Any]) -> str:
         return "s"
     if any(changes.get(key) is not None for key in ("reps", "sets", "exercise")):
         return "g"
+    if any(changes.get(key) is not None for key in ("start", "end", "minutes")):
+        return "x"
     if changes.get("kind"):
         return "w"
     if changes.get("weight") is not None:
@@ -68,10 +70,6 @@ def _set_line(row: dict[str, Any], unit: str) -> str:
     return lifts.set_line(row["exercise"], int(row["sets"]), int(row["reps"]), row["weight_lb"], unit)
 
 
-def _gone(table: str, stamp: str, row_id: int) -> Statement:
-    return f"UPDATE {table} SET deleted_at = ? WHERE id = ?", (stamp, row_id)
-
-
 # --- taking something out -------------------------------------------------------------
 
 
@@ -85,22 +83,25 @@ async def remove(t: Tracker, entry_id: Any) -> Reply:
     targets = await t.targets()
     when = date.fromisoformat(row["date"])
     day = day_name(when, await t.today())
-    statements = [_gone(TABLES[letter], t.stamp(), row["id"])]
+    statements = [moving.gone(TABLES[letter], t.stamp(), row["id"])]
     if letter == "w":
         said = f"the {targets.weight(row['lb'])} weigh-in"
     elif letter == "s":
         said = f"the night of {sleep.night_text(row)}"
     elif letter == "g":
         said = _set_line(row, targets.unit)
-        statements += await _rewrite_session(t, row, None)
+        workout, sets = await sessions.on(t.store, row["date"])
+        if workout:
+            statements.append(moving.rewrite(t, workout, [s for s in sessions.kept(sets) if s["id"] != row["id"]], sets, targets.unit))
     elif letter == "x":
         said = row["summary"]
-        if sets := await _sets_of(t, row):
-            statements += [_gone("lifts", t.stamp(), s["id"]) for s in sets]
+        if sets := sessions.kept(await _sets_of(t, row)):
+            statements += [moving.gone("lifts", t.stamp(), s["id"]) for s in sets]
             said += f", with its {len(sets)} logged set{'s' if len(sets) != 1 else ''}"
     else:
         said = f"the note: {row['text'].rstrip('.')}"
     await t.store.batch(statements)
+    t._up.clear()
     return Reply(f"Removed {said} ({day}).", {"id": f"{letter}{row['id']}", "date": row["date"]})
 
 
@@ -119,14 +120,14 @@ async def fix(t: Tracker, entry_id: Any, changes: dict[str, Any]) -> Reply:
         "w": ("weight", "kind", "text", "date"),
         "s": ("asleep", "awake", "hours", "feel", "text", "date"),
         "g": ("exercise", "sets", "reps", "weight", "date"),
-        "x": ("text", "kcal", "date"),
+        "x": ("text", "kcal", "start", "end", "minutes", "date"),
         "n": ("text", "date"),
     }[letter]
     if not any(key in changes for key in useful):
         return Reply(f"Not changed: for a {NAMES[letter]}, give what changes ({', '.join(useful)}).", error=True)
     if letter == "":
         return await t.fix_entry(row["id"], **{k: changes[k] for k in FOOD_FIELDS if k in changes}, day=changes.get("date"))
-    when = await t.day(changes["date"]) if "date" in changes else date.fromisoformat(row["date"])
+    when = await t.day(changes["date"], exact=True) if "date" in changes else date.fromisoformat(row["date"])
     return await {"w": _fix_weigh_in, "s": _fix_night, "g": _fix_set, "x": _fix_workout, "n": _fix_note}[letter](t, row, changes, when)
 
 
@@ -169,6 +170,7 @@ async def _fix_night(t: Tracker, row: dict[str, Any], changes: dict[str, Any], w
             (*(night[key] for key in ("asleep", "awake", "hours", "feel", "note")), when.isoformat(), row["id"]),
         ),
     ])
+    t._up.clear()
     return await _changed(t, "s", row, when, sleep.night_text(night))
 
 
@@ -181,15 +183,40 @@ async def _fix_note(t: Tracker, row: dict[str, Any], changes: dict[str, Any], wh
 
 
 async def _fix_workout(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
-    summary = lifts.gym_summary(str(changes["text"])) if changes.get("text") else row["summary"]
-    kcal = int(changes["kcal"]) if "kcal" in changes else row["kcal_estimate"]
-    statements: list[Statement] = [(
-        "UPDATE workouts SET summary = ?, kcal_estimate = ?, date = ? WHERE id = ?", (summary, kcal, when.isoformat(), row["id"])
-    )]
-    if when.isoformat() != row["date"]:
-        statements += [("UPDATE lifts SET date = ? WHERE id = ?", (when.isoformat(), s["id"])) for s in await _sets_of(t, row)]
+    sets, unit = await _sets_of(t, row), (await t.targets()).unit
+    try:
+        workout = dict(sessions.times_said(row, changes.get("start"), changes.get("end"), changes.get("minutes")))
+    except ValueError as error:
+        return Reply(f"Not changed: {error}.", error=True)
+    if "kcal" in changes:
+        workout["kcal_estimate"] = int(changes["kcal"])
+    if changes.get("text"):
+        workout["summary"] = lifts.gym_summary(str(changes["text"]))
+        workout["said"] = workout["summary"] if lifts.gym_parts(workout["summary"]) else None
+    if not lifts.gym_parts(workout["summary"]):
+        statements = [sessions.save({**workout, "date": when.isoformat()})]
+    elif when.isoformat() != row["date"]:
+        statements = await moving.session_to(t, workout, sets, when)
+    else:
+        statements = [sessions.save(sessions.rewritten(workout, sessions.kept(sets), sets, unit))]
     await t.store.batch(statements)
-    return await _changed(t, "x", row, when, summary + (f", about {kcal} kcal" if kcal else ""))
+    after = await one(t.store, "SELECT * FROM workouts WHERE id = ?", (row["id"],))
+    if after["deleted_at"]:  # it joined the session of the day it was moved to
+        after, _ = await sessions.on(t.store, when.isoformat())
+    said = after["summary"]
+    if length := sessions.length_text(after):
+        said += f", {length}"
+    if after["kcal_estimate"]:
+        said += f", about {after['kcal_estimate']} kcal"
+    return await _changed(t, "x", after, when, said)
+
+
+async def _sets_of(t: Tracker, workout: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sets that belong to a workout, removed ones too: the day's, when it is the day's only gym workout."""
+    gym = await t.store.all(
+        "SELECT id FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%'", (workout["date"],)
+    )
+    return (await sessions.on(t.store, workout["date"]))[1] if [w["id"] for w in gym] == [workout["id"]] else []
 
 
 async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:
@@ -209,67 +236,12 @@ async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], whe
         "UPDATE lifts SET exercise = ?, sets = ?, reps = ?, weight_lb = ?, date = ? WHERE id = ?",
         (new["exercise"], new["sets"], new["reps"], lb, new["date"], row["id"]),
     )]
-    if new["date"] == row["date"]:
-        statements += await _rewrite_session(t, row, new)
+    if new["date"] != row["date"]:
+        statements += await moving.sets_to(t, [new], when)
     else:
-        statements += await _rewrite_session(t, row, None)
-        statements.append(await t.gym_session(when, [new["exercise"]], [_set_line(new, unit)]))
+        workout, sets = await sessions.on(t.store, row["date"])
+        if workout:
+            after = [new if s["id"] == row["id"] else s for s in sessions.kept(sets)]
+            statements.append(moving.rewrite(t, workout, after, [*sets, new], unit))
     await t.store.batch(statements)
     return await _changed(t, "g", row, when, f"{_set_line(new, unit)}, it was {_set_line(row, unit)}")
-
-
-# --- the gym workout a set is written in ------------------------------------------------
-# log_lifts saves each set as a row and also writes it in the day's gym workout, so both change.
-
-
-async def _gym_workouts(t: Tracker, day: str) -> list[dict[str, Any]]:
-    return await t.store.all(
-        "SELECT * FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%' ORDER BY id", (day,)
-    )
-
-
-async def _sets_of(t: Tracker, workout: dict[str, Any]) -> list[dict[str, Any]]:
-    """The sets that belong to a workout: the day's, when it is the day's only gym workout."""
-    if [w["id"] for w in await _gym_workouts(t, workout["date"])] != [workout["id"]]:
-        return []
-    return await t.store.all("SELECT * FROM lifts WHERE date = ? AND deleted_at IS NULL ORDER BY id", (workout["date"],))
-
-
-def swap_line(details: str | None, old: str, new: str | None) -> str | None:
-    """The details with one set's line changed, or taken out. None when the line isn't there."""
-    rows = (details or "").split("\n")
-    for index, text in enumerate(rows):
-        if not text.startswith("Gym: "):
-            continue
-        parts = text[len("Gym: "):].split("; ")
-        if old in parts:
-            at = parts.index(old)
-            parts[at:at + 1] = [new] if new else []
-            rows[index:index + 1] = ["Gym: " + "; ".join(parts)] if parts else []
-            return "\n".join(rows)
-    return None
-
-
-async def _rewrite_session(t: Tracker, old: dict[str, Any], new: dict[str, Any] | None) -> list[Statement]:
-    unit = (await t.targets()).unit
-    sets = await t.store.all("SELECT id, exercise FROM lifts WHERE date = ? AND deleted_at IS NULL ORDER BY id", (old["date"],))
-    before = list(dict.fromkeys(s["exercise"] for s in sets))
-    after = list(dict.fromkeys(
-        new["exercise"] if new and s["id"] == old["id"] else s["exercise"] for s in sets if new or s["id"] != old["id"]
-    ))
-    for workout in await _gym_workouts(t, old["date"]):
-        # It was written in the unit of that day, which can have changed since.
-        details = None
-        for written in (unit, "lb" if unit == "kg" else "kg"):
-            if details is None:
-                details = swap_line(workout["details"], _set_line(old, written), _set_line(new, unit) if new else None)
-        if details is None:
-            continue
-        summary = workout["summary"]
-        named = summary[len("Gym: "):].split(", ") if summary.startswith("Gym: ") else []
-        if named and set(named) <= set(before):  # written by log_lifts: just the exercises
-            if not after and not details.strip():
-                return [_gone("workouts", t.stamp(), workout["id"])]
-            summary = "Gym: " + ", ".join(after) if after else "Gym"
-        return [("UPDATE workouts SET summary = ?, details = ? WHERE id = ?", (summary, details or None, workout["id"]))]
-    return []

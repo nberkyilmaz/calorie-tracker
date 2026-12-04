@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"  # for databases that exist already; not in the Worker
 
 Statement = tuple[str, Sequence[Any]]
 
@@ -34,12 +35,19 @@ async def one(store: Store, sql: str, params: Sequence[Any] = ()) -> dict[str, A
     return rows[0] if rows else None
 
 
-def schema_statements() -> list[str]:
-    """schema.sql split into single statements (D1 runs one at a time)."""
-    text = "\n".join(
-        line for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("--")
-    )
+def schema_statements(path: Path = SCHEMA_PATH) -> list[str]:
+    """schema.sql, or a migration, split into single statements (D1 runs one at a time)."""
+    text = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("--"))
     return [part.strip() for part in text.split(";") if part.strip()]
+
+
+def migrations_done() -> list[str]:
+    """What a database made from schema.sql tells wrangler: it has every migration's changes already."""
+    return [
+        "CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, "
+        "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)",
+        *(f"INSERT OR IGNORE INTO d1_migrations (name) VALUES ('{path.name}')" for path in sorted(MIGRATIONS.glob("*.sql"))),
+    ]
 
 
 def literal(value: Any) -> str:

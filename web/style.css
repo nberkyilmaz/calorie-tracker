@@ -295,11 +295,46 @@ table.weeks th:first-child { text-align: left; font-weight: 400; color: var(--in
 table.weeks td { font-weight: 600; font-size: 17px; }
 .week .notice { margin: 10px 0 0; }
 details.more { margin-top: 12px; font-size: 13px; }
+form.move { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; align-items: end; }
+form.move .wide { grid-column: 1 / -1; }
+form.move .field { display: grid; gap: 4px; min-width: 0; }
+form.move .field span { color: var(--ink-2); }
+select, input[type="date"], input[type="time"] {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--axis);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+select:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+ul.sessions { list-style: none; margin: 0; padding: 0; }
+ul.sessions > li { padding: 10px 0; border-top: 1px solid var(--grid); }
+ul.sessions > li:first-child { border-top: 0; padding-top: 0; }
+ul.sessions .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+ul.sessions .head strong { font-weight: 650; }
+ul.sessions .head button { flex: none; padding: 2px 8px; font-size: 12px; color: var(--ink-2); }
+ul.sessions .detail { font-size: 13px; color: var(--ink-2); }
+ul.sessions dl { margin: 6px 0 0; font-size: 13px; }
+ul.sessions dl div { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; }
+ul.sessions dt { min-width: 0; }
+ul.sessions dt::first-letter { text-transform: uppercase; }
+ul.sessions dt { display: inline-block; }
+ul.sessions dd { margin: 0; text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+details.more ul.sessions { margin-top: 10px; font-size: 15px; }
+ul.sessions form { display: flex; gap: 8px; margin-top: 8px; align-items: center; font-size: 13px; }
+ul.sessions form label { flex: none; }
+ul.sessions form input { flex: 1; }
 details.more summary, details.checks summary { color: var(--ink-2); cursor: pointer; }
 details.more p { margin: 8px 0 0; color: var(--ink-2); }
 
 @media (min-width: 760px) {
-  #lifts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }
+  #lifts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
 }
 .gym-day { margin-top: 18px; }
 .gym-day h3 { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin: 0; padding-bottom: 6px; border-bottom: 1px solid var(--axis); font-size: 17px; font-weight: 650; }

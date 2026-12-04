@@ -49,6 +49,22 @@
             <div class="tiles" id="today-tiles"></div>
             <dl class="facts" id="today-facts"></dl>
             <ul class="items" id="today-items"></ul>
+            <details class="more" id="move-box">
+              <summary>Move to another day</summary>
+              <form class="move" id="move-form">
+                <label class="field wide" for="move-what"><span>What</span>
+                  <select id="move-what">
+                    <option value="after">Everything from a time on</option>
+                    <option value="before">Everything up to a time</option>
+                    <option value="session">The gym session</option>
+                  </select></label>
+                <label class="field wide" for="move-time" id="move-time-field"><span>Time</span><input type="time" id="move-time"></label>
+                <label class="field" for="move-from"><span>It is under</span><input type="date" id="move-from" required></label>
+                <label class="field" for="move-to"><span>It belongs to</span><input type="date" id="move-to" required></label>
+                <button class="primary wide" type="submit">Move</button>
+              </form>
+              <div class="reply" id="move-reply" aria-live="polite"></div>
+            </details>
           </section>
 
           <div class="grid stack">
@@ -84,6 +100,14 @@
             </div>
             <div id="training-weeks"></div>
             <div class="legend" id="training-legend"></div>
+          </section>
+
+          <section class="card" aria-labelledby="sessions-title">
+            <h2 id="sessions-title">Sessions</h2>
+            <p class="sub">The latest first. The name follows the sets in it.</p>
+            <ul class="sessions" id="sessions"></ul>
+            <details class="more" id="sessions-more"><summary>Earlier sessions</summary><ul class="sessions" id="sessions-earlier"></ul></details>
+            <div class="reply" id="sessions-reply" aria-live="polite"></div>
           </section>
 
           <section class="card gym" aria-labelledby="lifts-title">

@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 
 from calories import lifts, sleep, tools
-from calories.corrections import swap_line
+from calories import sessions
 from calories.service import Tracker
 from calories.sqlite_store import SqliteStore
 
@@ -117,30 +117,31 @@ class SetTest(Case):
         return self.rows("SELECT summary, details FROM workouts WHERE deleted_at IS NULL")
 
     def test_fix_changes_the_row_and_the_workout_it_is_written_in(self):
+        self.assertEqual(self.workout()[0]["summary"], "Gym: push")
         reply = self.call("fix_entry", entry_id="last set", weight=110, reps=6)
         self.assertIn("bench press 3 x 6 at 110 lb, it was bench press 3 x 8 at 100 lb", reply.text)
         self.assertEqual(self.workout(), [{
-            "summary": "Gym: incline bench press, bench press",
+            "summary": "Gym: push",
             "details": "Gym: incline bench press 3 x 8 at 100 lb; bench press 3 x 6 at 110 lb",
         }])
 
     def test_remove_one_then_the_other(self):
         self.call("remove_entry", entry_id="g2")
         self.assertEqual(self.workout(), [
-            {"summary": "Gym: incline bench press", "details": "Gym: incline bench press 3 x 8 at 100 lb"}
+            {"summary": "Gym: push", "details": "Gym: incline bench press 3 x 8 at 100 lb"}
         ])
         self.call("remove_entry", entry_id="g1")
         self.assertEqual(self.workout(), [])
 
     def test_another_exercise(self):
         self.call("fix_entry", entry_id="g2", exercise="overhead press")
-        self.assertEqual(self.workout()[0]["summary"], "Gym: incline bench press, overhead press")
+        self.assertEqual(self.workout()[0]["summary"], "Gym: push and shoulders")
 
     def test_move_a_set_to_yesterday(self):
         self.call("fix_entry", entry_id="g2", date="yesterday")
         self.assertEqual(self.rows("SELECT date, summary, details FROM workouts WHERE deleted_at IS NULL ORDER BY date"), [
-            {"date": "2026-03-04", "summary": "Gym: bench press", "details": "Gym: bench press 3 x 8 at 100 lb"},
-            {"date": TODAY, "summary": "Gym: incline bench press", "details": "Gym: incline bench press 3 x 8 at 100 lb"},
+            {"date": "2026-03-04", "summary": "Gym: push", "details": "Gym: bench press 3 x 8 at 100 lb"},
+            {"date": TODAY, "summary": "Gym: push", "details": "Gym: incline bench press 3 x 8 at 100 lb"},
         ])
 
     def test_a_workout_takes_its_sets_with_it(self):
@@ -157,8 +158,10 @@ class SetTest(Case):
         self.assertEqual(len(self.rows("SELECT id FROM lifts WHERE deleted_at IS NULL")), 2)
 
     def test_the_details_of_a_workout_told_in_words_stay(self):
-        self.assertIsNone(swap_line("Legs felt heavy; squat 3 x 5", "squat 3 x 5", None))
-        self.assertEqual(swap_line("Legs felt heavy\nGym: squat 3 x 5 at 100 lb", "squat 3 x 5 at 100 lb", None), "Legs felt heavy")
+        squat = [{"exercise": "squat", "sets": 3, "reps": 5, "weight_lb": 100}]
+        told = "Legs felt heavy; squat 3 x 5 at 100 lb\nGym: back. Lat pulldown 3 x 10 at 100 lb"
+        self.assertEqual(sessions.told(f"{told}\nGym: squat 3 x 5 at 100 lb", squat), told.split("\n"))
+        self.assertEqual(sessions.told("Gym: squat 3 x 5 at 45.36 kg", squat), [])  # written while the log was in kg
         self.assertEqual(lifts.set_line("pull-up", 3, 6, 0), "pull-up 3 x 6 at bodyweight")
 
 

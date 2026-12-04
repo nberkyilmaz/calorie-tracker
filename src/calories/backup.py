@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from .store import SCHEMA_PATH, Store, schema_statements
+from .store import SCHEMA_PATH, Statement, Store, schema_statements
 
 PAGE = 400
 TABLES = [m[1] for s in schema_statements() if (m := re.match(r"CREATE TABLE IF NOT EXISTS (\w+)", s))]
@@ -35,6 +35,26 @@ async def dump(store: Store, table: str | None, after: int) -> dict[str, Any] | 
         f"SELECT rowid AS _rowid, * FROM {table} WHERE rowid > ? ORDER BY rowid LIMIT {PAGE}", (after,)
     )
     return {"rows": rows, "next": rows[-1]["_rowid"] if len(rows) == PAGE else None}
+
+
+def restore(path: Path) -> list[Statement]:
+    """What puts a saved copy back over a database: every table the copy has, emptied and filled again.
+    In the order of the schema, so that a food is there before the entries that point to it."""
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        have = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        tables = [table for table in TABLES if table in have]
+        if not tables:
+            raise BackupError(f"{path.name} is not a copy of the log")
+        statements: list[Statement] = [(f"DELETE FROM {table}", ()) for table in reversed(tables)]
+        for table in tables:
+            cursor = db.execute(f"SELECT * FROM {table}")
+            names = [column[0] for column in cursor.description]
+            into = f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})"
+            statements += [(into, row) for row in cursor]
+        return statements
+    finally:
+        db.close()
 
 
 def copy(get: Callable[[str], dict[str, Any]], out: Path) -> dict[str, int]:

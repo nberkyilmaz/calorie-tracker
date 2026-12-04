@@ -18,18 +18,25 @@ and fibre when it can, and never eat exercise back.
 | `save_food` | "The label says 90 per 125 grams, 13 protein" | Or a rule of thumb, with basis "estimate". |
 | `log_weight` | "168.6 this morning" | Morning weigh-ins feed the trend; others are kept but not used. A second morning weigh-in on the same day replaces the first; one not said to be the morning's is kept beside it. |
 | `log_sleep` | "Slept from 1 to 8:30, felt like a 4" | Goes on the day you woke up. One night a day: saying more about it changes the same night. Hours alone are fine, and hours with the times when you were awake for part of it. |
-| `log_workout` | "Leg day: leg press 4 by 10 at five plates" | Never eaten back. |
-| `log_lifts` | "Bench, three sets of eight at 135" | Total weight, in the unit the log is in unless the other is said. Each exercise goes under push, pull or legs by its name, which can be said in Turkish ("Göğüs presi, 40 kiloyla 3 set 8 tekrar"). No weight needed for chin-ups, pull-ups, dips and push-ups; on an assisted machine, say how much it helps. Answers with the estimated one-rep max, a new best, the gap to the goal. |
+| `log_workout` | "Leg day, from 6 to 7:15" | Never eaten back. A gym session joins the sets already logged that day, so there is one a day. Say when it was or how long it took, or leave it to when the sets were logged. |
+| `log_lifts` | "Bench, three sets of eight at 135" | Total weight, in the unit the log is in unless the other is said. Each exercise goes under push, pull, legs or shoulders by its name, which can be said in Turkish ("Göğüs presi, 40 kiloyla 3 set 8 tekrar"). No weight needed for chin-ups, pull-ups, dips and push-ups; on an assisted machine, say how much it helps. Sets that are logged already aren't saved twice; say "again" if you did them again. Answers with the estimated one-rep max, a new best, the gap to the goal. |
 | `lift_progress` | "How's my bench going?" | Best set, change since the first session, distance to the goal. With a day ("What do I do on pull day?"): its exercises, biggest first, and your training note. "What should I train today?" picks the day trained longest ago. |
 | `log_event` | "I started creatine today" | Shown on the weight chart. A note about training ("Note for the gym: my lats are weak. Plan: chin-ups first") goes with the lifts, and the exercises after "plan" are listed as planned. |
 | `fix_entry` | "That was four dates, not three" / "This morning was 168.2, not 168.6" / "That last set was 110" | Anything logged: a food, a weigh-in, a night, a gym set, a workout, a note. `last` is the latest food, `last weigh-in` and so on the others, or the number from the day's detail. A date moves it to another day. |
+| `move_entries` | "Move that session to yesterday" / "Everything after 11 pm belongs to Thursday" | The gym session with its sets and training notes, or everything logged from a time on or up to one. Joins the session the other day has. |
 | `remove_entry` | "Take the cookie off" / "Delete that note" | The same. Soft delete. A gym workout takes its sets with it. |
 | `what_fits` | "What can I still have?" | Your own foods, protein first when you're short, skipping anything past a weekly limit. |
 | `weekly_review` | "How was my week?" | Includes the two-week rule: no drop in the weekly average means trim 100 to 200. |
 | `progress` | "How's my weight going?" | Trend, rate, goal date, and real maintenance after two weeks of logs. |
 | `friend_message` | "The message for my friend" | Your exact format. Ask for the Spanish list and the model translates. |
-| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" / "Show my weight in kilos" / "Take my target away" | Time zones by city. Without a daily target, the day's total is said and shown alone; after about two weeks `progress` says what you burn, to choose one from. |
+| `set_targets` | "I'm in Calgary this week" / "Make the target 1,700" / "Four gym days a week" / "Show my weight in kilos" / "My day ends at 5 am" / "I'm 180 cm" / "Take my target away" | Time zones by city. Without a daily target, the day's total is said and shown alone; after about two weeks `progress` says what you burn, to choose one from. |
 | `about_me` | (the model calls it at the start) | Rules, profile, targets, saved meals. |
+
+## Up past midnight
+
+With "my day ends at 5 am", everything until then counts for the evening before, and the answer names the
+day. Logging the night ends the day sooner. If something still lands on the wrong day, "move everything
+before 5 am to yesterday" puts it right.
 
 ## Weighing with bones
 

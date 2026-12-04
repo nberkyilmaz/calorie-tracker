@@ -6,6 +6,7 @@ A night belongs to the day they woke up, however late they went to bed.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 CLOCK = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?m\.?)?\s*$", re.I)
@@ -25,6 +26,14 @@ def clock(text: Any) -> str:
     if hour > 23 or minute > 59:
         raise ValueError(f"{text} isn't a time; give it as HH:MM")
     return f"{hour:02d}:{minute:02d}"
+
+
+def is_past(text: Any, now: datetime) -> bool:
+    """Whether a time given for waking up is one today that has been. False when it isn't a time."""
+    try:
+        return clock(text) <= now.strftime("%H:%M")
+    except ValueError:
+        return False
 
 
 def span(asleep: str, awake: str) -> float:

@@ -9,6 +9,7 @@ compatibility_flags = ["python_workers", "disable_python_external_sdk"]
 [assets]
 directory = "web"
 
+# Both databases get their changes from migrations/ (`wrangler d1 migrations apply <name> --remote`).
 # Created with `wrangler d1 create calorie-tracker`. Not a secret: it names a database
 # only this account can reach. The token is a secret: `wrangler secret put MCP_TOKEN`.
 [[d1_databases]]

@@ -12,6 +12,7 @@ from calories import backup
 from calories.importer import import_text
 from calories.service import Tracker
 from calories.sqlite_store import SqliteStore
+from calories.store import render
 from calories.web import route
 
 TOKEN = "t" * 32
@@ -50,6 +51,21 @@ class BackupTest(unittest.TestCase):
             if table in ("meta", "settings"):  # named by their key; the row number means nothing
                 rows = f"SELECT * FROM {table} ORDER BY key"
             self.assertEqual(run(copied.all(rows)), run(self.store.all(rows)), table)
+
+    def test_putting_it_back(self):
+        backup.copy(self.get, self.out)
+        before = {table: run(self.store.all(f"SELECT * FROM {table} ORDER BY 1")) for table in backup.TABLES}
+        tracker = Tracker(self.store)
+        run(tracker.log_lifts([{"exercise": "squat", "sets": 3, "reps": 5, "weight": 185}]))
+        run(tracker.set_targets(target_kcal=1234))
+        run(self.store.run("DELETE FROM weigh_ins"))
+        self.store.connection.executescript(render(backup.restore(self.out)))
+        self.assertEqual({table: run(self.store.all(f"SELECT * FROM {table} ORDER BY 1")) for table in backup.TABLES}, before)
+
+    def test_only_a_copy_of_the_log_is_put_back(self):
+        sqlite3.connect(self.out).close()
+        with self.assertRaisesRegex(backup.BackupError, "not a copy of the log"):
+            backup.restore(self.out)
 
     def test_a_copy_cut_short_leaves_the_last_good_one(self):
         self.out.write_bytes(b"the last good copy")

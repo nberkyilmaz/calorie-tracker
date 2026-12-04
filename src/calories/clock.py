@@ -1,4 +1,5 @@
-"""Local dates and times. A food day starts at the owner's midnight, not at UTC's.
+"""Local dates and times. A day starts at the owner's midnight, not at UTC's, or at the hour they
+choose: for someone who is up until three, a set at 1 am belongs to the evening before.
 
 The Worker's Python may have no time zone database, so the common North American zones
 are worked out here from their rules (standard offset, and daylight time from the second
@@ -91,8 +92,9 @@ def local_now(zone: str | None = None, now_utc: datetime | None = None) -> datet
     return (now_utc + utc_offset(zone or DEFAULT_ZONE, now_utc)).replace(tzinfo=None)
 
 
-def today(zone: str | None = None, now_utc: datetime | None = None) -> date:
-    return local_now(zone, now_utc).date()
+def today(zone: str | None = None, now_utc: datetime | None = None, day_ends: int = 0) -> date:
+    """The day it is for the log. `day_ends`: the hour the day before ends, 5 for 5 am."""
+    return (local_now(zone, now_utc) - timedelta(hours=day_ends)).date()
 
 
 def week_start(day: date) -> date:
@@ -100,9 +102,8 @@ def week_start(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
-def parse_day(text: str | None, zone: str | None = None, now_utc: datetime | None = None) -> date:
-    """'2026-11-25', 'today', 'yesterday' or nothing (today)."""
-    current = today(zone, now_utc)
+def parse_day(text: str | None, current: date) -> date:
+    """'2026-11-25', 'today', 'yesterday' or nothing, which is today (`current`)."""
     if not text:
         return current
     lowered = text.strip().lower()

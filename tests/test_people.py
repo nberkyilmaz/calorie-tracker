@@ -189,8 +189,9 @@ class GymInTurkishTest(unittest.TestCase):
 
     def test_exercises_as_they_are_said(self):
         said = {
-            "push": ["Göğüs presi", "göğüs press makinesi", "Omuz presi", "ŞINAV", "eğik göğüs presi", "yana açış", "Göğüs açış",
-                     "kelebek", "arka kol", "dambıl press", "paralel", "bench press", "Öne kaldırış"],
+            "push": ["Göğüs presi", "göğüs press makinesi", "ŞINAV", "eğik göğüs presi", "Göğüs açış",
+                     "kelebek", "arka kol", "dambıl press", "paralel", "bench press"],
+            "shoulders": ["Omuz presi", "yana açış", "Öne kaldırış"],
             "pull": ["Barfiks", "yardımlı barfiks", "sırt çekiş", "Oturarak sırt çekişi", "kürek çekme", "ön kol", "pazu", "çekiç curl",
                      "omuz silkme", "arka omuz", "lat çekiş", "Yukarıdan çekiş", "lat pulldown", "tek kol kürek çekiş", "Deadlift"],
             "legs": ["Bacak presi", "bacak press", "çömelme", "bacak açma", "ön bacak", "bacak bükme", "arka bacak", "baldır", "kalf kaldırma",

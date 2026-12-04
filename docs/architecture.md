@@ -7,19 +7,21 @@
 | `src/worker.py` | The Cloudflare Worker's entry: hands each request to `web.route` with a D1 store |
 | `calories/web.py` | Routes: `/mcp/<token>` (or `/mcp` with a Bearer token), `/api/overview`, `/api/tool`, `/api/export`, `/api/nudge`, `/health` |
 | `calories/mcp.py` | JSON-RPC 2.0 and the MCP methods: `initialize`, `tools/list`, `tools/call`, `ping`, notifications |
-| `calories/tools.py` | The 20 tool definitions, written for a model hearing speech, which of them a person is offered, and their argument checks |
+| `calories/tools.py` | The 21 tool definitions, written for a model hearing speech, which of them a person is offered, and their argument checks |
 | `calories/service.py` | `Tracker`: every operation, each returning a `Reply` (speakable text plus data) |
-| `calories/corrections.py` | Changing or removing anything logged, by "last" or by number; keeps a gym set and the workout it is written in together |
+| `calories/corrections.py` | Changing or removing anything logged, by "last" or by number |
+| `calories/sessions.py` | The day's one gym session: its name and details written from its sets, its start, end and length, and which sets are logged already |
+| `calories/moving.py` | A session, or everything from a time on or up to one, to another day |
 | `calories/sleep.py` | Nights: clock times, hours, what was said later about the same night |
 | `calories/analytics.py` | Pure functions: day totals, weight trend, weekly review, maintenance, sources, what fits |
 | `calories/foods.py` | Reading labels and rules of thumb; matching what was said to a food |
-| `calories/clock.py` | The owner's local date and time, with North American daylight time worked out by rule |
+| `calories/clock.py` | The owner's local date and time, and the hour their day ends, with North American daylight time worked out by rule |
 | `calories/store.py` | The `Store` interface (`all`, `run`, `batch`) and SQL rendering for seed files |
 | `calories/sqlite_store.py`, `d1.py` | The two stores |
 | `calories/parse.py`, `importer.py`, `checks.py` | Reading and checking an exported Markdown log |
 | `calories/export.py` | The whole log back out as Markdown, in the shape the importer reads |
-| `calories/lifts.py` | Which gym day an exercise belongs to and how big a lift it is; the lifts by push, pull and legs |
-| `calories/backup.py` | A checked copy of the live database, a page at a time |
+| `calories/lifts.py` | Which gym day an exercise belongs to and how big a lift it is; the lifts by push, pull, legs and shoulders |
+| `calories/backup.py` | A checked copy of the live database, a page at a time, and the SQL that puts one back |
 | `calories/local.py` | The local HTTP server (with the dashboard) and the stdio transport |
 | `web/` | The dashboard: `index.html`, `app.js`, `style.css`, and `tr.js` with every sentence in Turkish, served as Workers static assets |
 
@@ -68,6 +70,11 @@ import can also carry `kcal_adjust` (the log rounded the whole day up) and day-l
 because the exported log only had macros per day.
 
 Deletes are soft (`deleted_at`), so "remove that" can be undone by hand.
+
+`schema.sql` is what a new database gets. One that exists already gets the same from the files in
+`migrations/`, which only add columns and tables: the version that is running keeps working on a
+database that has been migrated, so the databases change first and the code second. A file on the laptop
+is brought up to date when it is opened. A test checks that the two ways end in the same schema.
 
 ## Things the runtime needed
 

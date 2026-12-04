@@ -18,6 +18,7 @@ from .clock import DEFAULT_ZONE, week_start
 KCAL_PER_KG = 7700
 LB_PER_KG = 2.20462
 FAR_UNDER = 400  # a day this far under target is flagged, not praised
+LATEST_END = 9  # a day can end at 9 am at the latest
 DEFAULT_FRIEND_FORMAT = "Today's totals: calories = X, protein = X g, fat = X g, carbs = X g, fiber = X g."
 
 # Parts of the log a person can do without. Food and weight are always there.
@@ -39,6 +40,8 @@ class Targets:
     maintenance_high: float | None = None
     gym_days: int = 3  # a week
     zone: str = DEFAULT_ZONE
+    day_ends: int = 0  # the hour a day ends: 5 for 5 am, 0 for midnight
+    height_cm: float | None = None
     friend_format: str = DEFAULT_FRIEND_FORMAT
     limits: list[dict] = field(default_factory=list)
     chosen: bool = False  # there is a daily target; without one, only totals are said and shown
@@ -94,6 +97,9 @@ def targets_from(settings: dict[str, str]) -> Targets:
     if settings.get("gym_days"):
         targets.gym_days = int(float(settings["gym_days"]))
     targets.zone = settings.get("timezone") or DEFAULT_ZONE
+    targets.day_ends = _range(settings.get("day_ends"))[0] or 0
+    targets.day_ends = int(min(LATEST_END, max(0, targets.day_ends)))
+    targets.height_cm = _range(settings.get("height_cm"))[0]
     targets.friend_format = settings.get("friend_message_format") or DEFAULT_FRIEND_FORMAT
     targets.unit = "kg" if settings.get("unit") == "kg" else "lb"
     targets.language = settings.get("language") or None

@@ -472,6 +472,8 @@ function render() {
   drawCharts();
   drawWeek();
   drawTraining();
+  drawSessions();
+  drawMove();
   drawBackup();
   drawSources();
   drawLifts();
@@ -502,8 +504,9 @@ function drawFacts() {
     facts.push([say("Weight"), say("Not weighed in yet")]);
   }
   for (const w of data.workouts.filter((item) => item.date === data.today)) {
-    const known = w.kcal_estimate && !/\(about/.test(w.summary);
-    facts.push(["Workout", known ? `${w.summary} (about ${fmt(w.kcal_estimate)} kcal)` : w.summary]);
+    const parts = [sessionName(w.summary), lengthText(w)].filter(Boolean);
+    if (w.kcal_estimate && !/\(about/.test(w.summary)) parts.push(say("about {kcal} kcal", { kcal: fmt(w.kcal_estimate) }));
+    facts.push([say("Workout"), parts.join(" · ")]);
   }
   $("today-facts").replaceChildren(...facts.map(([label, value]) => {
     const row = document.createElement("div");
@@ -567,6 +570,28 @@ function drawWeek() {
   }));
 }
 
+// "Gym: legs and shoulders" is put together by the server from the sets, in English.
+function sessionName(summary) {
+  if (!turkish()) return summary;
+  const words = { push: "Push", pull: "Pull", legs: "Legs", shoulders: "Delts", arms: "Arms" };
+  return summary.split("; ").map((part) => {
+    const days = part.match(/^Gym: ((?:push|pull|legs|shoulders|arms)(?:(?:, | and )(?:push|pull|legs|shoulders|arms))*)$/);
+    if (days) return `${say("Gym")}: ${days[1].split(/, | and /).map((day) => say(words[day])).join(", ")}`;
+    return part.replace(/^Gym\b/, say("Gym"));
+  }).join("; ");
+}
+
+function lengthText(w) {
+  const pad = (n) => String(n).padStart(2, "0");
+  if (!w.minutes) return w.started && !w.ended ? say("from {start}", { start: w.started }) : "";
+  const hours = Math.floor(w.minutes / 60);
+  const values = { h: hours, min: hours ? pad(w.minutes % 60) : w.minutes };
+  const length = hours ? say("{h} h {min} min", values) : say("{min} min", values);
+  if (!w.started || !w.ended) return length;
+  const times = { length, start: w.started, end: w.ended };
+  return w.timing === "logged" ? say("{length}, {start} to {end} by the sets logged", times) : say("{length}, {start} to {end}", times);
+}
+
 const daysAgo = (d) => {
   const ago = Math.round((parseDay(data.today) - parseDay(d)) / 864e5);
   return ago === 0 ? say("today") : ago === 1 ? say("yesterday") : say("{n} days ago", { n: ago });
@@ -613,6 +638,96 @@ function drawTraining() {
   legend($("training-legend"), [["box gym", null, say("Gym")], ["box", null, say("Other activity")]]);
 }
 
+// The latest gym sessions, each with its sets and a way to put it under another day.
+function drawSessions() {
+  const el = (tag, cls, content) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (content != null) node.textContent = content;
+    return node;
+  };
+  const setText = (s) => {
+    const load = /^assisted /.test(s.exercise) ? `−${loadText(s.weight_lb)}` : s.weight_lb > 0 ? loadText(s.weight_lb) : say("bodyweight");
+    return `${s.sets} × ${s.reps}, ${load}`;
+  };
+  // A line for each exercise, with its sets under each other.
+  const exercises = (sets) => {
+    const byName = new Map();
+    for (const s of sets) byName.set(s.exercise, [...(byName.get(s.exercise) || []), s]);
+    const list = el("dl");
+    list.append(...[...byName].map(([name, own]) => {
+      const row = el("div");
+      const lines = el("dd");
+      lines.append(...own.map((s) => el("div", "", setText(s))));
+      row.append(el("dt", "", exerciseName(name)), lines);
+      return row;
+    }));
+    return list;
+  };
+  const items = data.gym.sessions.map((session) => {
+    const item = el("li");
+    const head = el("div", "head");
+    const button = el("button", "", say("Move"));
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    head.append(el("div", "", ""), button);
+    head.firstChild.append(el("strong", "", sessionName(session.summary)));
+    item.append(head, el("div", "detail", [dayLabel(session.date), lengthText(session)].filter(Boolean).join(" · ")));
+    if (session.sets.length) item.appendChild(exercises(session.sets));
+
+    const form = el("form");
+    form.hidden = true;
+    const label = el("label", "", say("It belongs to"));
+    const to = el("input");
+    to.type = "date";
+    to.required = true;
+    to.max = data.today;
+    to.value = addDays(session.date, -1);
+    to.id = `move-session-${session.id}`;
+    label.htmlFor = to.id;
+    const go = el("button", "primary", say("Move"));
+    go.type = "submit";
+    form.append(label, to, go);
+    button.addEventListener("click", () => {
+      form.hidden = !form.hidden;
+      button.setAttribute("aria-expanded", String(!form.hidden));
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      runTool("move_entries", { date: session.date, to: to.value }, $("sessions-reply"));
+    });
+    item.appendChild(form);
+    return item;
+  });
+  $("sessions").replaceChildren(...items.slice(0, 2));
+  $("sessions-earlier").replaceChildren(...items.slice(2));
+  $("sessions-more").hidden = items.length <= 2;
+  if (!data.gym.sessions.length) $("sessions").textContent = say("Nothing logged yet");
+}
+
+// The same for food, weigh-ins and notes, from a time on or up to one.
+function drawMove() {
+  const what = $("move-what");
+  what.querySelector("[value=session]").hidden = !keeps("gym");
+  const show = () => {
+    $("move-time-field").hidden = what.value === "session";
+    $("move-time").required = what.value !== "session";
+  };
+  what.onchange = show;
+  show();
+  // What was typed stays through a refresh.
+  if (!$("move-from").value) $("move-from").value = data.today;
+  if (!$("move-to").value) $("move-to").value = addDays(data.today, -1);
+}
+
+$("move-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const what = $("move-what").value;
+  const args = { date: $("move-from").value, to: $("move-to").value };
+  if (what !== "session") args[what] = $("move-time").value;
+  runTool("move_entries", args, $("move-reply"));
+});
+
 function drawBackup() {
   const last = data.last_backup;
   const old = !last || (parseDay(data.today) - parseDay(last)) / 864e5 > 14;
@@ -634,7 +749,7 @@ function setText(lift) {
   return `${loadText(lift.best_weight)} × ${lift.best_reps}`;
 }
 
-// Push, pull and legs, in the order the server gives: the biggest compound lift first.
+// Push, pull, legs and shoulders, in the order the server gives: the biggest compound lift first.
 function drawLifts() {
   const shortDay = (d) => dayLabel(d, { month: "short", day: "numeric" });
   const el = (tag, cls, content) => {
@@ -681,7 +796,7 @@ function drawLifts() {
   };
 
   const following = data.training.next && data.training.next.day;
-  const groups = [["push", say("Push")], ["pull", say("Pull")], ["legs", say("Legs")], ["other", say("Other")]]
+  const groups = [["push", say("Push")], ["pull", say("Pull")], ["legs", say("Legs")], ["shoulders", say("Shoulders")], ["other", say("Other")]]
     .map(([day, title]) => [day, title, data.lifts.filter((lift) => lift.day === day)])
     .filter(([, , lifts]) => lifts.length);
   $("lifts").replaceChildren(...groups.map(([day, title, lifts]) => {
@@ -1007,11 +1122,11 @@ function replyInTurkish(name, result) {
     if (result.error) return say("Not logged. If it isn't in your food list, add the calories: Apple: 95");
     return say("Logged: {items}.", { items: result.data.logged.map((item) => `${item.text}, ${fmt(item.kcal)} kcal`).join("; ") });
   }
+  if (name === "move_entries") return result.error ? say("Nothing moved. Check the days and the time.") : say("Moved.");
   return result.error ? say("That didn't work.") : say("Removed.");
 }
 
-async function runTool(name, args) {
-  const reply = $("log-reply");
+async function runTool(name, args, reply = $("log-reply")) {
   reply.classList.remove("error");
   reply.textContent = "…";
   try {

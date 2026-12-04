@@ -99,10 +99,18 @@ Subscribe to the same topic in the ntfy app. To see what tonight's push would sa
 
 ## Changing things later
 
+- A new file in `migrations/`: on each person's database, and before the code.
+
+  ```sh
+  python cli.py backup
+  npx wrangler@4 d1 migrations apply calorie-tracker --remote
+  ```
+
+  A database made with `schema-sql` has them already and says so. One from before the `migrations/`
+  folder gets all of them.
 - Code: `npx wrangler@4 deploy`.
-- A new table in `schema.sql`: `python cli.py schema-sql`, then `d1 execute` as above, on each
-  person's database and before the deploy.
-  Changing a column needs an `ALTER TABLE` by hand.
+- Before a push to a public repository: `python scripts/check_push.py` looks for databases, backups and your own
+  tokens in every commit that would go out.
 - A leaked link: make a new token and `secret put` it again; update the connector's URL.
 
 ## Backups
@@ -124,3 +132,22 @@ Register-ScheduledTask -TaskName 'Calorie tracker backup' -Action $action -Trigg
 ```
 
 To look inside a copy: `python cli.py serve --db data/backups/calories-<date>.db`.
+
+## Going back
+
+The code, in a few seconds: `npx wrangler@4 rollback`. The databases can stay as they are, since a migration
+only adds to them.
+
+The data, to any minute of the last 7 days (30 on the paid plan), which also takes back everything logged
+since:
+
+```sh
+npx wrangler@4 d1 time-travel restore calorie-tracker --timestamp=2026-03-05T18:00:00-05:00
+```
+
+Or to a backup, however old:
+
+```sh
+python cli.py restore-sql data/backups/calories-<date>.db        # writes data/restore.sql
+npx wrangler@4 d1 execute calorie-tracker --remote --file data/restore.sql
+```

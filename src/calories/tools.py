@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-from . import corrections
+from . import corrections, moving
 from .analytics import Targets
 from .lifts import classify, is_assisted
 from .service import CLEARABLE, Reply, Tracker
@@ -213,15 +213,19 @@ TOOLS: list[dict[str, Any]] = [
         "name": "log_workout",
         "title": "Log exercise",
         "description": (
-            "Log exercise: gym (with the lifts, if given), soccer, walks, rides. It is never eaten back; "
-            "the food target stays the same."
+            "Log exercise: gym, soccer, walks, rides. It is never eaten back; the food target stays the same. A day has one "
+            "gym session: what is said about it here and its sets from log_lifts go into the same one, in either order. "
+            "Without times, its length comes from when the sets were logged."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "summary": {"type": "string", "description": "'Gym: legs', 'Soccer, 1 h', 'Walk 54 min'."},
                 "kcal_estimate": {"type": "integer"},
-                "details": {"type": "string", "description": "Sets, reps and weights, as said."},
+                "details": {"type": "string", "description": "How it went, in words. Sets go in with log_lifts."},
+                "start": {"type": "string", "description": "When it started, HH:MM, 24-hour, if they say."},
+                "end": {"type": "string", "description": "When it ended, HH:MM, 24-hour, if they say."},
+                "minutes": {**NUMBER, "description": "How long it took, if they say that instead."},
                 "date": DATE,
             },
             "required": ["summary"],
@@ -233,7 +237,8 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Log gym sets",
         "description": (
             "Log sets from the gym: exercise, sets, reps and weight ('bench, 3 sets of 8 at 135'). Each exercise is sorted "
-            "into push, pull or legs by its name. Weight is the total on the bar or machine, in the owner's usual unit "
+            "into push, pull, legs or shoulders by its name, and all of a day's sets go into one gym session, whose name follows "
+            "them. Weight is the total on the bar or machine, in the owner's usual unit "
             "unless the other one is said; for plates per side, add the bar yourself. Leave the weight out for bodyweight chin-ups, pull-ups, dips and push-ups (or give what was "
             "added); for an assisted machine, say 'assisted' in the name and give the help as the weight. Returns the estimated one-rep max, any new best, and the distance to the owner's goal."
         ),
@@ -257,6 +262,10 @@ TOOLS: list[dict[str, Any]] = [
                     },
                 },
                 "date": DATE,
+                "again": {
+                    "type": "boolean",
+                    "description": "Sets that are logged already are not saved twice. True when they really did the same ones a second time.",
+                },
             },
             "required": ["items"],
         },
@@ -267,7 +276,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Gym progress",
         "description": (
             "Best sets and estimated one-rep max per lift, the change since the first session, and the gap to the "
-            "owner's goal (such as a 225 lb bench). With day, what to do on push, pull or leg day: its exercises "
+            "owner's goal (such as a 225 lb bench). With day, what to do on push, pull, leg or shoulder day: its exercises "
             "from the biggest compound lift to the smallest, the best numbers for each, and the owner's training note. "
             "Day 'next' picks the one trained longest ago ('what should I train today?') and says how many gym days "
             "this week has."
@@ -276,7 +285,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "exercise": {"type": "string", "description": "One lift, or leave out for all."},
-                "day": {"type": "string", "enum": ["next", "push", "pull", "legs"]},
+                "day": {"type": "string", "enum": ["next", "push", "pull", "legs", "shoulders"]},
             },
         },
         "annotations": {"readOnlyHint": True},
@@ -332,6 +341,9 @@ TOOLS: list[dict[str, Any]] = [
                 "hours": {**NUMBER, "description": "For a night."},
                 "feel": {"type": "integer", "description": "For a night: 1 to 5."},
                 "text": {"type": "string", "description": "A note's new text, or a workout's new summary."},
+                "start": {"type": "string", "description": "For a workout: HH:MM, 24-hour."},
+                "end": {"type": "string", "description": "For a workout: HH:MM, 24-hour."},
+                "minutes": {**NUMBER, "description": "For a workout: how long it took."},
                 "date": {**DATE, "description": "Only to move it to another day: YYYY-MM-DD, 'today' or 'yesterday'."},
             },
             "required": ["entry_id"],
@@ -348,6 +360,26 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["entry_id"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True},
+    },
+    {
+        "name": "move_entries",
+        "title": "Move to another day",
+        "description": (
+            "Move several things at once to another day. Without after or before: the day's gym session, with all its sets and "
+            "training notes. With after or before: everything logged from or up to that time (food, weigh-ins, sets, workouts, "
+            "notes), such as what was logged past midnight. It joins the session the other day already has. For one thing, use fix_entry."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "The day it belongs to: YYYY-MM-DD, 'today' or 'yesterday'."},
+                "date": {**DATE, "description": "The day it is under now: YYYY-MM-DD, 'today' or 'yesterday'. Leave out for today."},
+                "after": {"type": "string", "description": "HH:MM, 24-hour: what was logged at that time or later."},
+                "before": {"type": "string", "description": "HH:MM, 24-hour: what was logged before that time."},
+            },
+            "required": ["to"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "what_fits",
@@ -402,7 +434,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Change targets",
         "description": (
             "Change the daily calorie target, the protein range, the goal weight, the gym days a week, the unit for "
-            "weights or the time zone (a city works: 'Calgary'). To go without a target, or to start over, name it in clear."
+            "weights, the height, the hour the day ends or the time zone (a city works: 'Calgary'). To go without a target, or to start over, name it in clear."
         ),
         "inputSchema": {
             "type": "object",
@@ -414,6 +446,11 @@ TOOLS: list[dict[str, Any]] = [
                 "gym_days": {"type": "integer", "description": "How many gym days a week to aim for."},
                 "unit": {"type": "string", "enum": ["lb", "kg"]},
                 "timezone": {"type": "string"},
+                "height_cm": NUMBER,
+                "day_ends": {
+                    "type": "integer",
+                    "description": "The hour a day ends, 0 to 9: 5 when what they do until 5 am counts for the evening before, 0 for midnight.",
+                },
                 "clear": {
                     "type": "array", "items": {"type": "string", "enum": list(CLEARABLE)}, "description": "Targets to remove.",
                 },
@@ -434,7 +471,7 @@ TOOLS: list[dict[str, Any]] = [
 # Tools and fields that belong to a part of the log not everyone keeps.
 EXTRA_TOOLS = {"log_lifts": "gym", "lift_progress": "gym", "log_workout": "gym", "log_sleep": "sleep", "friend_message": "friend"}
 EXTRA_FIELDS = {
-    "fix_entry": {"gym": ("exercise", "sets", "reps"), "sleep": ("asleep", "awake", "hours", "feel")},
+    "fix_entry": {"gym": ("exercise", "sets", "reps", "start", "end", "minutes"), "sleep": ("asleep", "awake", "hours", "feel")},
     "set_targets": {"gym": ("gym_days",)},
 }
 
@@ -520,7 +557,7 @@ async def _log_lifts(t: Tracker, a: dict[str, Any]) -> Reply:
             raise ToolError(f"{item.get('exercise')}: reps and weight are needed")
         sets = _number(item, "sets")
         cleaned.append({**item, "weight": weight, "reps": int(reps), "sets": int(sets) if sets else 1})
-    return await t.log_lifts(cleaned, a.get("date"))
+    return await t.log_lifts(cleaned, a.get("date"), bool(a.get("again")))
 
 
 async def _log_food(t: Tracker, a: dict[str, Any]) -> Reply:
@@ -547,8 +584,9 @@ async def _save_food(t: Tracker, a: dict[str, Any]) -> Reply:
 
 FIX_NUMBERS = (
     "kcal", "grams", "count", "likely_kcal", "protein_g", "fat_g", "carbs_g", "fibre_g", "weight", "sets", "reps", "hours", "feel",
+    "minutes",
 )
-FIX_WORDS = ("food", "unit", "kind", "exercise", "asleep", "awake", "text", "date")
+FIX_WORDS = ("food", "unit", "kind", "exercise", "asleep", "awake", "text", "start", "end", "date")
 
 
 async def _fix_entry(t: Tracker, a: dict[str, Any]) -> Reply:
@@ -574,13 +612,14 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
     "log_workout": lambda t, a: t.log_workout(
         str(_required(a, "summary")),
         int(_number(a, "kcal_estimate")) if a.get("kcal_estimate") is not None else None,
-        a.get("details"), a.get("date"),
+        a.get("details"), a.get("date"), a.get("start") or None, a.get("end") or None, _number(a, "minutes"),
     ),
     "log_lifts": _log_lifts,
     "lift_progress": lambda t, a: t.lift_progress(a.get("exercise"), a.get("day")),
     "log_event": lambda t, a: t.log_event(str(_required(a, "text")), a.get("date"), a.get("about")),
     "fix_entry": _fix_entry,
     "remove_entry": lambda t, a: corrections.remove(t, _required(a, "entry_id")),
+    "move_entries": lambda t, a: moving.move(t, _required(a, "to"), a.get("date"), a.get("after") or None, a.get("before") or None),
     "what_fits": lambda t, a: t.what_fits(_number(a, "kcal_left"), _number(a, "protein_short")),
     "weekly_review": lambda t, a: t.weekly_review(a.get("date")),
     "progress": lambda t, a: t.progress(),
@@ -590,6 +629,7 @@ HANDLERS: dict[str, Callable[[Tracker, dict[str, Any]], Awaitable[Reply]]] = {
         _number(a, "protein_low"), _number(a, "protein_high"), _number(a, "goal_kg"), a.get("timezone"),
         int(_number(a, "gym_days")) if a.get("gym_days") is not None else None, a.get("unit"),
         [a["clear"]] if isinstance(a.get("clear"), str) else a.get("clear"),
+        _number(a, "height_cm"), int(_number(a, "day_ends")) if a.get("day_ends") not in (None, "") else None,
     ),
     "about_me": lambda t, a: t.about(),
 }

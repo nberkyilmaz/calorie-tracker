@@ -13,7 +13,7 @@ from typing import Any
 from . import analytics
 from .parse import EXERCISE
 from .service import Tracker, food_from_row
-from .sleep import night_text
+from .sleep import hours_text, night_text
 
 NO_FOOD = analytics.DayTotal(date.min)
 
@@ -160,6 +160,7 @@ async def export_markdown(tracker: Tracker) -> str:
             kcal += " (rounded up)"
         exercise = "; ".join(
             w["summary"]
+            + (f", {hours_text(w['minutes'] / 60)}" if w.get("minutes") else "")
             + (f" (about {w['kcal_estimate']})" if w.get("kcal_estimate") and "(about" not in w["summary"] else "")
             for w in by_day_workouts.get(key, [])
         ) or "-"

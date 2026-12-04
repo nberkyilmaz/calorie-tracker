@@ -1,4 +1,5 @@
 -- One schema for both stores: the local SQLite file and the Cloudflare D1 database.
+-- A database made before a change gets it from migrations/.
 -- Rows carry a `source`: 'import' for rows read from an exported log (replaced on every
 -- import), 'voice' for rows logged through the connector, 'web' for the dashboard.
 
@@ -119,6 +120,11 @@ CREATE TABLE IF NOT EXISTS workouts (
   summary TEXT NOT NULL,
   kcal_estimate INTEGER,
   details TEXT,
+  said TEXT, -- what the owner called a gym session (the summary adds what its sets show)
+  started TEXT, -- HH:MM
+  ended TEXT,
+  minutes INTEGER,
+  timing TEXT, -- 'said' by the owner, or 'logged': from when the sets were logged
   source TEXT NOT NULL DEFAULT 'voice',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   deleted_at TEXT

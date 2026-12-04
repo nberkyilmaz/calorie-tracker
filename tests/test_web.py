@@ -65,6 +65,7 @@ class TurkishTest(unittest.TestCase):
     def test_every_exercise_and_every_kind_of_day(self):
         names = {exercise.name for exercise in lifts._CATALOGUE}
         days = {label for _, label, _ in lifts._DAY_WORDS} | {label for label, _ in lifts._OTHER_GYM + lifts._CARDIO} | {"Gym", "Other"}
+        days |= {group.capitalize() for group in lifts.DAYS}
         self.assertEqual((names | days) - set(turkish()), set())
 
     def test_the_home_screen_app(self):

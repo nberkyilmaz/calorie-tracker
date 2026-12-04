@@ -1,7 +1,7 @@
 """Which gym day an exercise belongs to, and how big a lift it is.
 
-Push, pull and legs, each from the biggest compound lift down to the smallest isolation one:
-the order to train them in, and the order they are shown in.
+Push, pull, legs and shoulders, each from the biggest compound lift down to the smallest isolation
+one: the order to train them in, and the order they are shown in.
 """
 
 from __future__ import annotations
@@ -14,7 +14,12 @@ from typing import Any
 
 from .analytics import estimated_max, lift_name, load_text
 
-DAYS = ("push", "pull", "legs", "other")
+DAYS = ("push", "pull", "legs", "shoulders", "other")
+_MAIN_MUSCLE = {"push": "chest", "pull": "back", "legs": "legs", "shoulders": "shoulders", "other": "core"}
+_ARMS = {
+    **dict.fromkeys(("close-grip bench press", "triceps pushdown", "overhead triceps extension", "triceps kickback", "skull crusher"), "triceps"),
+    **dict.fromkeys(("barbell curl", "preacher curl", "curl", "hammer curl", "wrist curl"), "biceps"),
+}
 
 
 @dataclass(frozen=True)
@@ -26,12 +31,15 @@ class Exercise:
     bodyweight: bool = False
     generic: bool = False  # too loose to look for in free text: "row", "curl"
 
+    @property
+    def muscle(self) -> str:
+        return _ARMS.get(self.name) or _MAIN_MUSCLE[self.day]
+
 
 _CATALOGUE = [
-    # Push: chest, shoulders, triceps.
+    # Push: chest and triceps.
     Exercise("bench press", "push", r"(?:barbell |flat )?bench ?press(?:es)?", True),
     Exercise("incline press", "push", r"incline (?:[\w-]+ ){0,2}press(?:es)?", True),
-    Exercise("overhead press", "push", r"(?:overhead|shoulder|military|arnold) press(?:es)?|\bohp\b", True),
     Exercise("dumbbell press", "push", r"(?:dumbbell|db) (?:bench )?press(?:es)?", True),
     Exercise("chest press", "push", r"(?:machine )?chest press(?:es)?|decline (?:[\w-]+ ){0,2}press(?:es)?", True),
     Exercise("close-grip bench press", "push", r"close[- ]grip (?:bench )?press(?:es)?", True),
@@ -39,9 +47,6 @@ _CATALOGUE = [
     Exercise("push-up", "push", r"push[- ]?ups?", True, bodyweight=True),
     Exercise("press", "push", r"\bpress(?:es)?\b", True, generic=True),
     Exercise("chest fly", "push", r"(?:cable |chest |dumbbell |pec )?fl(?:y|ys|ies|yes)\b|pec dec?k", generic=False),
-    Exercise("upright row", "push", r"upright rows?"),
-    Exercise("lateral raise", "push", r"(?:lateral|side) raises?"),
-    Exercise("front raise", "push", r"front raises?"),
     Exercise("triceps pushdown", "push", r"(?:triceps? |rope |cable )*(?:push|press)[- ]?downs?"),
     Exercise("overhead triceps extension", "push", r"(?:overhead )?triceps? extensions?"),
     Exercise("triceps kickback", "push", r"(?:triceps? )?kick[- ]?backs?"),
@@ -78,6 +83,11 @@ _CATALOGUE = [
     Exercise("hip abduction", "legs", r"(?:hip )?(?:ab|ad)duct(?:ion|or)s?"),
     Exercise("glute kickback", "legs", r"glute kick[- ]?backs?"),
     Exercise("calf raise", "legs", r"cal(?:f|ves) (?:raise|press)(?:s|es)?"),
+    # Shoulders. The rear ones are trained with the back.
+    Exercise("overhead press", "shoulders", r"(?:overhead|shoulder|military|arnold) press(?:es)?|\bohp\b", True),
+    Exercise("upright row", "shoulders", r"upright rows?"),
+    Exercise("lateral raise", "shoulders", r"(?:lateral|side) raises?"),
+    Exercise("front raise", "shoulders", r"front raises?"),
     # Neither.
     Exercise("sit-up", "other", r"sit[- ]?ups?|crunch(?:es)?", bodyweight=True),
     Exercise("leg raise", "other", r"(?:hanging )?(?:leg|knee) raises?", bodyweight=True),
@@ -178,11 +188,12 @@ def mentioned(text: str) -> list[Exercise]:
 # In the plain letters of `plain`, English and Turkish.
 _DAY_WORDS = [
     ("push", "Push", r"\bpush\b|\bitis\b"), ("pull", "Pull", r"\bpull\b|\bcekis\b"), ("legs", "Legs", r"\blegs?\b|\bbacak\b"),
+    ("shoulders", "Delts", r"\bshoulders?\b|\bdelts?\b|\bomuz\b"),
 ]
 _OTHER_GYM = [
     ("Full", r"\bfull[- ]body\b|\btum vucut\b"), ("Upper", r"\bupper\b|\bust vucut\b"), ("Lower", r"\blower\b|\balt vucut\b"),
     ("Arms", r"\barms?\b|\bbiceps?\b|\btriceps?\b|\bkol\b"), ("Back", r"\bback\b|\bsirt\b"), ("Chest", r"\bchest\b|\bgogus\b"),
-    ("Delts", r"\bshoulders?\b|\bomuz\b"), ("Core", r"\bcore\b|\babs\b|\bkarin\b"),
+    ("Core", r"\bcore\b|\babs\b|\bkarin\b"),
 ]
 _CARDIO = [
     ("Walk", r"walk|yuru"), ("Run", r"\brun|jog|\bkos"), ("Bike", r"bike|cycl|spin|bisiklet"), ("Swim", r"swim|\byuz(?:me|du)"),
@@ -192,7 +203,7 @@ _CARDIO = [
 _GYM_OPENING = re.compile(
     r"^\s*(?:spor salonu\w*|salon|agirlik(?: calisma\w*| antrenman\w*)?|fitness|antrenman|spor)\s*(?:[:,;-]\s*|$|(?=itis|cekis|bacak|gogus|sirt|omuz|kol\b|karin))"
 )
-_DAY_OPENING = re.compile(r"^\s*(?:(?:push|pull|legs?)[- ]day\b|(?:itis|cekis|bacak)\b)")
+_DAY_OPENING = re.compile(r"^\s*(?:(?:push|pull|legs?|shoulders?)[- ]day\b|(?:itis|cekis|bacak)\b|omuz gunu)")
 
 
 def gym_summary(said: str) -> str:
@@ -209,27 +220,62 @@ def gym_parts(summary: str) -> list[str]:
     return [part.strip() for part in summary.split(";") if part.strip().lower().startswith("gym")]
 
 
-def _days_named(part: str) -> list[tuple[str, str]]:
-    """The days a session says it was. 'Gym: leg press, squat' names exercises, not a day."""
-    text = plain(part)
+def without_exercises(text: str) -> str:
+    """Plain text with the exercises it names taken out."""
+    text = plain(text)
     for pattern, _ in _COMPILED:
         text = pattern.sub(" ", text)
-    return [(day, label) for day, label, pattern in _DAY_WORDS if re.search(pattern, text)]
+    return text
+
+
+def days_named(part: str) -> set[str]:
+    """The days a session says it was. 'Gym: leg press, squat' names exercises, not a day."""
+    text = without_exercises(part)
+    return {day for day, _, pattern in _DAY_WORDS if re.search(pattern, text)}
+
+
+def other_names(part: str) -> list[str]:
+    """The other names it goes by: 'Gym: arms, 1 h' -> ['Arms']."""
+    return [label for label, pattern in _OTHER_GYM if re.search(pattern, plain(part))]
 
 
 def _gym_labels(part: str, details: str, sets: list[dict[str, Any]]) -> list[str]:
-    if named := [label for _, label in _days_named(part)]:
-        return named
-    logged = [classify(name) for name in {row["exercise"] for row in sets}]
-    votes = Counter()
-    for exercise in [e for e in logged if e and e.day != "other"]:
-        votes[exercise.day] += 2 if exercise.compound else 1
-    if not votes:
-        if other := next((label for label, pattern in _OTHER_GYM if re.search(pattern, plain(part))), None):
-            return [other]
+    days = days_named(part)
+    if not days:
+        days = set(trained(sets))
+        if days == {"arms"}:
+            return ["Arms"]
+    if not days:
+        if other := other_names(part):
+            return other[:1]
+        votes = Counter()
         for exercise in [e for e in mentioned(f"{part}. {details}") if e.day != "other"]:
             votes[exercise.day] += 2 if exercise.compound else 1
-    return [votes.most_common(1)[0][0].capitalize()] if votes else ["Gym"]
+        days = {day for day, _ in votes.most_common(1)}
+    return [label for day, label, _ in _DAY_WORDS if day in days] or ["Gym"]
+
+
+def trained(sets: list[dict[str, Any]]) -> list[str]:
+    """What a day's sets made of it, the main part first: ['legs', 'shoulders']. A curl at the end of push day
+    doesn't make it a pull day, so a part counts with a compound lift in it. Shoulders also count with three
+    sets of anything, and a day of curls and pushdowns is 'arms'."""
+    found: dict[str, Exercise] = {}
+    small = 0
+    for row in sets:
+        exercise = classify(row["exercise"])
+        if exercise and exercise.day != "other":
+            found[exercise.name] = exercise
+            small += int(row["sets"]) if exercise.day == "shoulders" else 0
+    if not found:
+        return []
+    if {exercise.muscle for exercise in found.values()} <= {"biceps", "triceps"}:
+        return ["arms"]
+    votes: Counter[str] = Counter()
+    for exercise in found.values():
+        votes[exercise.day] += 2 if exercise.compound else 1
+    whole = {exercise.day for exercise in found.values() if exercise.compound} | ({"shoulders"} if small >= 3 else set())
+    main = votes.most_common(1)[0][0]
+    return [day for day, _ in votes.most_common() if day in whole or day == main]
 
 
 def _cardio_label(part: str) -> str:
@@ -241,7 +287,8 @@ def training_week(
     workouts: list[dict[str, Any]], sets: list[dict[str, Any]], last: dict[str, str], today: date, goal: int
 ) -> dict[str, Any]:
     """This week and last week, day by day, and which of push, pull and legs is next: the one
-    trained longest ago, so that a missed day moves the order along instead of breaking it."""
+    trained longest ago, so that a missed day moves the order along instead of breaking it.
+    Shoulders have no turn of their own: they go with any of the three."""
     def day_of(when: date) -> dict[str, Any]:
         key = when.isoformat()
         done = [w for w in workouts if w["date"] == key]
@@ -333,7 +380,7 @@ def build(
     notes: list[dict[str, str]],
     unit: str = "lb",
 ) -> dict[str, Any]:
-    """Every lift by day, biggest first: the logged ones, the ones a workout only names, and the
+    """Every lift by part of the body, biggest first: the logged ones, the ones a workout only names, and the
     ones a goal or a training plan names that have no sets yet."""
     by_lift: dict[str, list[dict[str, Any]]] = {}
     for row in sets:
@@ -388,10 +435,10 @@ def build(
     last: dict[str, str] = {}
     for lift in lifts:
         exercise = classify(lift["name"])
-        if lift.get("last_date") and exercise and exercise.compound:
+        if lift.get("last_date") and exercise and (exercise.compound or exercise.day == "shoulders"):
             last[lift["day"]] = max(last.get(lift["day"], ""), lift["last_date"])
     for workout in gym:
         for part in gym_parts(workout["summary"]):
-            for day, _ in _days_named(part):
+            for day in days_named(part):
                 last[day] = max(last.get(day, ""), workout["date"])
     return {"lifts": sorted(lifts, key=order), "last": last, "notes": notes}

@@ -30,7 +30,8 @@ class ClassifyTest(unittest.TestCase):
     def test_days(self):
         for name, day in {
             "bench press": "push", "incline dumbbell press": "push", "cable fly": "push", "skull crusher": "push",
-            "rope pushdown": "push", "dips": "push", "upright row": "push", "overhead tricep extension": "push",
+            "rope pushdown": "push", "dips": "push", "overhead tricep extension": "push",
+            "overhead press, smith machine": "shoulders", "dumbbell lateral raise": "shoulders", "upright row": "shoulders", "OHP": "shoulders",
             "assisted pull-up": "pull", "barbell row": "pull", "lat pulldown": "pull", "rear delt fly": "pull",
             "ez-bar preacher curl": "pull", "rope hammer curl (cable)": "pull", "deadlift": "pull", "face pull": "pull",
             "leg press": "legs", "leg curl machine": "legs", "hip thrust machine": "legs", "romanian deadlift": "legs",
@@ -54,7 +55,8 @@ class GymTest(unittest.TestCase):
         for name in ("cable fly", "incline dumbbell press", "hammer curl", "seated row", "barbell row", "leg curl", "squat"):
             run(tracker.log_lifts([{"exercise": name, "reps": 10, "weight": 50}]))
         run(tracker.log_workout("Gym: push", None, "Barbell skull crushers. Lateral raises, 1 set of 8."))
-        self.assertEqual(self.names(tracker, "push"), ["bench press", "incline dumbbell press", "cable fly", "lateral raise", "skull crusher"])
+        self.assertEqual(self.names(tracker, "push"), ["bench press", "incline dumbbell press", "cable fly", "skull crusher"])
+        self.assertEqual(self.names(tracker, "shoulders"), ["lateral raise"])
         self.assertEqual(self.names(tracker, "pull"), ["barbell row", "lat pulldown", "seated row", "hammer curl"])
         self.assertEqual(self.names(tracker, "legs"), ["squat", "leg curl"])
 
@@ -65,7 +67,7 @@ class GymTest(unittest.TestCase):
         gym = run(tracker.gym())
         self.assertEqual(gym["notes"], [{"date": "2026-03-03", "text": NOTE}])
         planned = [lift["name"] for lift in gym["lifts"] if lift["status"] == "planned"]
-        self.assertEqual(planned, ["overhead press", "chin-up"])
+        self.assertEqual(planned, ["chin-up", "overhead press"])
         # Done already, in words only: the sample log's "Lat pulldown 3 x 10 at 100 lb".
         self.assertEqual({x["name"]: x["status"] for x in gym["lifts"]}["lat pulldown"], "in words")
         data = run(tracker.overview())
@@ -130,6 +132,16 @@ class TrainingWeekTest(unittest.TestCase):
             "01": ([], ["Walk"]),  # in the sample log itself
         })
         self.assertEqual(run(tracker.gym())["training"]["weeks"][1]["gym_days"], 3)
+
+    def test_shoulders_after_legs_dont_make_it_a_push_day(self):
+        _, tracker = fresh()
+        for exercise, day in (("bench press", "2026-02-27"), ("barbell row", "2026-03-01"), ("leg press", "2026-03-02"), ("overhead press", "2026-03-02")):
+            run(tracker.log_lifts([{"exercise": exercise, "sets": 3, "reps": 8, "weight": 90}], day=day))
+        self.assertEqual(self.week(tracker)["02"][0], ["Legs", "Delts"])
+        gym = run(tracker.gym())
+        self.assertEqual(gym["last"]["shoulders"], "2026-03-02")
+        self.assertEqual(gym["training"]["next"], {"day": "push", "last": "2026-02-27"})
+        self.assertIn("Shoulders, biggest first (last on Mar 2). overhead press: best 90 lb x 8", run(tracker.lift_progress(day="shoulders")).text)
 
     def test_next_is_the_one_trained_longest_ago(self):
         _, tracker = fresh()
