@@ -90,6 +90,28 @@ class DayEndTest(Case):
         self.call("remove_entry", entry_id="last night")
         self.assertIn("Nothing logged yet", self.call("day_summary").text)
 
+    def test_up_early_with_the_date_the_model_fills_in(self):
+        self.call("log_sleep", asleep="01:00", awake="08:30")
+        self.call("log_weight", weight=170, kind="morning")
+        self.at(28, 15)
+        for arguments in ({"asleep": "21:30", "awake": "04:00", "date": FRIDAY}, {"asleep": "21:30", "awake": "04:00", "date": "today"}, {"hours": 6.5}):
+            self.store.connection.execute("DELETE FROM sleep WHERE date = ?", (FRIDAY,))
+            self.call("log_sleep", **arguments)
+            self.assertEqual([r["date"] for r in self.rows("SELECT date FROM sleep ORDER BY date")], [THURSDAY, FRIDAY], arguments)
+            self.assertEqual(self.rows("SELECT asleep, awake FROM sleep WHERE date = ?", THURSDAY), [{"asleep": "01:00", "awake": "08:30"}])
+        self.store.connection.execute("DELETE FROM sleep WHERE date = ?", (FRIDAY,))
+        self.call("log_weight", weight=169, kind="morning")
+        self.assertEqual(self.rows("SELECT date, lb FROM weigh_ins WHERE deleted_at IS NULL ORDER BY date"), [{"date": THURSDAY, "lb": 170}, {"date": FRIDAY, "lb": 169}])
+
+    def test_at_one_am_a_correction_is_for_the_day_before(self):
+        self.call("log_sleep", asleep="01:00", awake="08:30")
+        self.call("log_weight", weight=170, kind="morning")
+        self.at(25)
+        self.call("log_sleep", hours=7, date=FRIDAY)
+        self.call("log_weight", weight=169.4, kind="morning")
+        self.assertEqual(self.rows("SELECT date, hours FROM sleep"), [{"date": THURSDAY, "hours": 7}])
+        self.assertEqual(self.rows("SELECT date, lb FROM weigh_ins WHERE deleted_at IS NULL"), [{"date": THURSDAY, "lb": 169.4}])
+
     def test_last_nights_sleep_told_late_is_still_last_nights(self):
         self.at(25)
         self.call("log_sleep", asleep="01:00", awake="08:30")
@@ -182,25 +204,120 @@ class OneSessionTest(Case):
         self.lift(again=True)
         self.assertEqual(len(self.rows("SELECT id FROM lifts")), 2)
 
-    def test_set_by_set_is_not_a_repeat_but_the_same_list_is(self):
+    def test_set_by_set_is_never_a_repeat(self):
         for _ in range(3):
-            self.lift(sets=1)
+            self.assertNotIn("logged before", self.lift(sets=1).text)
         self.assertEqual(len(self.rows("SELECT id FROM lifts")), 3)
         self.assertIn("not saved twice", self.lift(sets=3).text)
-        items = [{"exercise": "leg curl", "reps": 10, "weight": w} for w in (45, 50)]
-        self.call("log_lifts", items=items)
-        self.call("log_lifts", items=items)
+        # Two more of them in one go are two more.
+        self.call("log_lifts", items=[{"exercise": "leg press", "reps": 8, "weight": 200}] * 2)
         self.assertEqual(len(self.rows("SELECT id FROM lifts")), 5)
+
+    def test_a_superset_is_saved_and_a_list_sent_twice_is_pointed_out(self):
+        items = [{"exercise": "curl", "reps": 10, "weight": 40}, {"exercise": "triceps pushdown", "reps": 12, "weight": 50}]
+        self.assertNotIn("logged before", self.call("log_lifts", items=items).text)
+        for _ in range(2):
+            self.assertIn("All of these were logged before that day. If it is the same list again", self.call("log_lifts", items=items).text)
+        self.assertEqual(len(self.rows("SELECT id FROM lifts")), 6)
+
+    def test_what_is_new_in_a_list_that_repeats_the_rest(self):
+        self.lift()
         # What is new in a list that repeats the rest is saved.
         reply = self.call("log_lifts", items=[{"exercise": "leg press", "sets": 3, "reps": 8, "weight": 200}, {"exercise": "squat", "sets": 2, "reps": 5, "weight": 150}])
         self.assertIn("Logged squat 2 x 5", reply.text)
         self.assertIn("not saved twice: leg press", reply.text)
-        self.assertEqual(len(self.rows("SELECT id FROM lifts")), 6)
+        self.assertEqual(len(self.rows("SELECT id FROM lifts")), 2)
+
+    def test_a_session_told_as_exercises_keeps_them(self):
+        """Rows from before have no `said`, and their exercises may never have been logged as sets."""
+        for touch in (
+            lambda: self.call("fix_entry", entry_id="last workout", kcal=250), lambda: self.call("fix_entry", entry_id="last workout", minutes=60),
+            lambda: self.call("log_workout", summary="Gym"), lambda: self.call("move_entries", to="yesterday"),
+        ):
+            for name in ("Gym: bench press, squat, deadlift", "Gym: göğüs presi, şınav, mekik"):
+                self.store.connection.execute("DELETE FROM workouts")
+                self.store.connection.execute("INSERT INTO workouts (date, summary) VALUES (?, ?)", (THURSDAY, name))
+                touch()
+                self.assertEqual([w["summary"] for w in self.gym()], [name])
+        # Nor do a few sets push it out, or take it with them.
+        self.call("fix_entry", entry_id="last workout", text="Gym: bench press, squat, deadlift", date="today")
+        self.lift("hammer curl", 30)
+        self.assertEqual([w["summary"] for w in self.gym()], ["Gym: bench press, squat, deadlift"])
+        self.call("remove_entry", entry_id="last set")
+        self.assertEqual([w["summary"] for w in self.gym()], ["Gym: bench press, squat, deadlift"])
+
+    def test_a_second_thing_said_adds_to_the_first(self):
+        self.call("log_workout", summary="Gym: push, bench 3x8 at 135, dips to failure")
+        self.call("log_workout", summary="Gym: legs")
+        self.assertEqual([(w["summary"], w["details"]) for w in self.gym()], [("Gym: legs and push", "Gym: push, bench 3x8 at 135, dips to failure")])
+        self.assertEqual(sessions.joined("Gym: push", "Gym: legs with Alex"), ("Gym: legs with Alex, plus push", None))
+        self.assertEqual(sessions.joined("Gym: legs; Walk, 20 min", "Gym: legs and shoulders"), ("Gym: legs and shoulders; Walk, 20 min", None))
+
+    def test_its_own_name_moves_along(self):
+        self.call("log_workout", summary="Gym: push", date="yesterday")
+        self.call("log_workout", summary="Gym: leg day with Alex, knee hurt on the last set")
+        self.lift()
+        self.call("move_entries", to="yesterday")
+        (row,) = self.gym()
+        self.assertEqual(row["summary"], "Gym: push and legs")
+        self.assertIn("Gym: leg day with Alex, knee hurt on the last set", row["details"])
+
+    def test_the_walk_first(self):
+        self.lift("bench press", 100)
+        self.call("log_workout", summary="Walk, 20 min; Gym: push")
+        self.lift("dip", 10)
+        (row,) = self.gym()
+        self.assertEqual((row["summary"], row["details"]), ("Walk, 20 min; Gym: push", "Gym: bench press 3 x 8 at 100 lb; dip 3 x 8 at 10 lb"))
+        self.assertIn("Moved the gym session", self.call("move_entries", to="yesterday").text)
+        self.assertIn("with its 2 logged sets", self.call("remove_entry", entry_id="last workout").text)
+
+    def test_lines_from_before_help_had_words_of_its_own(self):
+        self.store.connection.executescript(f"""
+            INSERT INTO workouts (date, summary, details) VALUES ('{THURSDAY}', 'Gym: chin-up', 'Gym: chin-up 3 x 8 at 0 lb; assisted dip 2 x 8 at 50 lb');
+            INSERT INTO lifts (date, exercise, sets, reps, weight_lb) VALUES ('{THURSDAY}', 'chin-up', 3, 8, 0), ('{THURSDAY}', 'assisted dip', 2, 8, 50);
+        """)
+        self.lift("lat pulldown", 100)
+        self.assertEqual(self.gym()[0]["details"], "Gym: chin-up 3 x 8 at bodyweight; assisted dip 2 x 8 with 50 lb of help; lat pulldown 3 x 8 at 100 lb")
 
     def test_a_walk_is_never_joined_but_the_same_one_twice_is_pointed_out(self):
         self.call("log_workout", summary="Walk, 30 min")
         self.assertIn("The same one was already logged that day", self.call("log_workout", summary="Walk, 30 min").text)
         self.assertEqual(len(self.gym()), 2)
+
+
+class SameMomentTest(Case):
+    """A model can call two tools at once, and each request reads before the other has written."""
+
+    class Slow:
+        def __init__(self, store):
+            self.store = store
+
+        def __getattr__(self, name):
+            async def later(*arguments):
+                await asyncio.sleep(0.002)
+                return await getattr(self.store, name)(*arguments)
+            return later
+
+    def both(self):
+        async def go():
+            slow = self.Slow(self.store)
+            return await asyncio.gather(
+                tools.call(Tracker(slow, lambda: self.now), "log_lifts", {"items": [{"exercise": "leg curl", "sets": 3, "reps": 10, "weight": 50}]}),
+                tools.call(Tracker(slow, lambda: self.now), "log_workout", {"summary": "Gym: leg day with Alex", "details": "Knee hurt", "minutes": 60, "kcal_estimate": 250}),
+                tools.call(Tracker(slow, lambda: self.now), "log_lifts", {"items": [{"exercise": "squat", "sets": 3, "reps": 5, "weight": 150}]}),
+            )
+        self.assertFalse(any(reply.error for reply in asyncio.run(go())))
+
+    def test_nothing_is_lost(self):
+        for already in (False, True):
+            self.store.connection.executescript("DELETE FROM lifts; DELETE FROM workouts;")
+            if already:
+                self.lift()
+            self.both()
+            (row,) = self.rows("SELECT * FROM workouts WHERE deleted_at IS NULL")
+            self.assertEqual((row["summary"], row["kcal_estimate"], row["minutes"]), ("Gym: leg day with Alex", 250, 60))
+            for part in ("Knee hurt", "leg curl 3 x 10 at 50 lb", "squat 3 x 5 at 150 lb", *(["leg press 3 x 8 at 200 lb"] if already else [])):
+                self.assertEqual(row["details"].count(part), 1, part)
 
 
 class TimesTest(Case):
@@ -251,6 +368,24 @@ class TimesTest(Case):
         self.lift("leg curl", 50)
         self.assertIn("Gym: legs, 50 min.", self.call("log_workout", summary="Gym: legs", minutes=50).text)
         self.assertEqual(self.times(), [(None, None, 50, "said")])
+
+    def test_times_said_after_it_was_all_logged_in_the_evening(self):
+        for said, kept in (
+            ({"end": "19:10"}, (None, "19:10", None, "said")), ({"start": "18:00"}, ("18:00", None, None, "logged")),
+            ({"start": "18:00", "end": "19:10"}, ("18:00", "19:10", 70, "said")),
+        ):
+            self.store.connection.executescript("DELETE FROM lifts; DELETE FROM workouts;")
+            self.at(22)
+            self.lift()
+            self.assertFalse(self.call("log_workout", summary="Gym: legs", **said).error, said)
+            self.assertEqual(self.times(), [kept], said)
+
+    def test_a_second_visit_the_same_day(self):
+        self.at(8)
+        self.lift()
+        self.at(18, 30)
+        self.assertFalse(self.call("log_workout", summary="Gym: pull", start="18:00").error)
+        self.assertEqual(self.times(), [("18:00", None, None, "logged")])
 
     def test_sets_from_another_day_say_nothing_about_the_time(self):
         self.lift(date="yesterday")
@@ -339,8 +474,45 @@ class MoveTest(Case):
         self.call("log_workout", summary="Gym: legs", date="yesterday", kcal_estimate=100)
         self.call("log_workout", summary="Gym: pull", kcal_estimate=150, details="Rows")
         self.call("move_entries", to="yesterday")
-        self.assertEqual([(w["date"], w["summary"], w["details"]) for w in self.gym()], [("2026-03-04", "Gym: legs", "Rows\nGym: pull")])
+        self.assertEqual([(w["date"], w["summary"], w["details"]) for w in self.gym()], [("2026-03-04", "Gym: legs and pull", "Rows")])
         self.assertEqual(self.rows("SELECT kcal_estimate FROM workouts WHERE deleted_at IS NULL"), [{"kcal_estimate": 250}])
+
+    def test_a_length_that_was_said_survives(self):
+        self.at(23)
+        self.lift()
+        self.at(24, 30)
+        self.call("log_workout", summary="Gym: legs", minutes=75)
+        self.call("move_entries", to="yesterday")
+        self.assertEqual([(w["date"], w["minutes"], w["timing"]) for w in self.gym()], [(THURSDAY, 75, "said")])
+
+    def test_times_as_they_were_said(self):
+        for time in ("7:30 pm", "19:45", "9 pm"):
+            self.call("log_food", items=[{"food": "Snack", "kcal": 10}], time=time)
+        self.assertEqual([r["time"] for r in self.rows("SELECT time FROM entries ORDER BY id")], ["19:30", "19:45", "21:00"])
+        self.store.connection.execute("UPDATE entries SET time = '7:30' WHERE id = 1")  # as older rows can have it
+        self.store.connection.execute("UPDATE entries SET time = 'late' WHERE id = 2")
+        self.assertIn("Moved 2 foods", self.call("move_entries", to="yesterday", after="17:00").text)
+
+    def test_a_window_across_midnight(self):
+        self.call("set_targets", day_ends=5)
+        for hour, food in ((22, "Soup"), (23.5, "Toast"), (25, "Jam"), (27, "Tea")):
+            self.at(0, int(hour * 60))
+            self.call("log_food", items=[{"food": food, "kcal": 10}])
+        self.call("move_entries", to="2026-03-04", date=THURSDAY, after="23:00", before="02:00")
+        self.assertEqual([r["name"] for r in self.rows("SELECT name FROM entries WHERE date = '2026-03-04' ORDER BY position")], ["Toast", "Jam"])
+
+    def test_a_day_that_has_two_gym_rows_from_before(self):
+        for arguments in ({}, {"after": "00:00"}):
+            self.store.connection.executescript(f"""
+                DELETE FROM lifts; DELETE FROM workouts;
+                INSERT INTO workouts (date, summary, details, created_at) VALUES ('{THURSDAY}', 'Gym: bench press', 'Gym: bench press 3 x 8 at 100 lb', '2026-03-05T22:00:00Z'),
+                  ('{THURSDAY}', 'Gym: push, 1 h', 'Felt good', '2026-03-05T23:00:00Z');
+                INSERT INTO lifts (date, exercise, sets, reps, weight_lb, created_at) VALUES ('{THURSDAY}', 'bench press', 3, 8, 100, '2026-03-05T22:00:00Z');
+            """)
+            self.call("move_entries", to="yesterday", **arguments)
+            (row,) = self.gym()
+            self.assertEqual((row["date"], row["summary"]), ("2026-03-04", "Gym: push, 1 h"))
+            self.assertEqual(sorted(row["details"].split("\n")), ["Felt good", "Gym: bench press 3 x 8 at 100 lb"])
 
     def test_one_morning_weigh_in_a_day(self):
         self.call("log_weight", weight=161, date="yesterday")
@@ -436,6 +608,15 @@ class MigrationTest(unittest.TestCase):
                 row = dict(store.connection.execute("SELECT * FROM workouts").fetchone())
                 store.close()
                 self.assertEqual((row["summary"], row["said"], row["minutes"]), ("Gym: legs", None, None))
+
+    def test_the_schema_run_on_an_old_database_doesnt_hide_what_is_missing(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript(self.before())
+        db.executescript("".join(f"{statement};\n" for statement in [*schema_statements(), *migrations_done()]))
+        done = {row[0] for row in db.execute("SELECT name FROM d1_migrations")}
+        for path in MIGRATIONS.glob("*.sql"):
+            adds = any(statement.startswith("ALTER") for statement in schema_statements(path))
+            self.assertEqual(path.name in done, not adds, path.name)
 
     def test_a_new_database_has_them_already(self):
         db = sqlite3.connect(":memory:")

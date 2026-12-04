@@ -23,7 +23,7 @@ python cli.py seed-sql data/calorie-log.md --schema
 npx wrangler@4 d1 execute calorie-tracker --remote --file data/seed.sql
 ```
 
-An import only replaces what the last import wrote, so this can be run again later.
+An import only replaces what the last import wrote, so this can be run again later, without `--schema`.
 
 ## 2. Deploy, then set the token
 

@@ -28,6 +28,15 @@ def clock(text: Any) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def clock_or(text: Any) -> str | None:
+    """A time of day as HH:MM, or None for nothing and for what isn't one."""
+    words = {"noon": "12:00", "midday": "12:00", "midnight": "00:00"}
+    try:
+        return clock(words.get(str(text).strip().lower(), text)) if text else None
+    except ValueError:
+        return None
+
+
 def is_past(text: Any, now: datetime) -> bool:
     """Whether a time given for waking up is one today that has been. False when it isn't a time."""
     try:

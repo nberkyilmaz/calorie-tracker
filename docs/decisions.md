@@ -82,8 +82,13 @@ the date even when they are told to leave it out. Only moving something takes th
 **D20. One gym session a day, written from its sets.** Sets made a session by themselves, and telling the
 chat about the workout made a second one. Now both go into the same one, in either order. Its name is what
 the owner called it plus what the sets show they also trained, and it is written again after every change.
-The same line of sets isn't saved twice, but one more set like the last is, because that is how people log
-between sets.
+The same line of several sets isn't saved twice, but one more set like the last is, because that is how people log
+between sets. A list of single sets that are all there already is saved, with a word about it: it can be the
+next round of a superset, and a set too many is easier to take out than one that was never saved.
+
+What was told is never overwritten by what is told later. A second name adds its days to the first, or leaves it as a
+line in the details. And a model can send the sets and the story in the same moment, so the row is only
+written over what was read: when another call was quicker, it is read again and the change made again.
 
 **D21. Times that were said win over times that were logged.** A session logged set by set has a start, an
 end and a length without anyone saying them. One told afterwards doesn't, so those are marked as coming

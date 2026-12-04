@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--db", type=Path, default=DEFAULT_DB)
     exp.add_argument("--out", type=Path, default=None, help="defaults to data/exports/calorie-log-<date>.md")
 
-    schema = commands.add_parser("schema-sql", help="write the schema alone, to bring D1 up to date (new tables only)")
+    schema = commands.add_parser("schema-sql", help="write the schema alone, for a new database (one that exists gets migrations/)")
     schema.add_argument("--out", type=Path, default=DATA / "schema.sql")
     schema.add_argument("--unit", choices=["lb", "kg"], help="for a new person: what they weigh themselves in")
     schema.add_argument("--language", choices=["tr"], help="for a new person: what they speak, when it isn't English")

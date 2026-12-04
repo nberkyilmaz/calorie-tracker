@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Sequence
 
-from .store import MIGRATIONS, SCHEMA_PATH, Statement, schema_statements
+from .store import MIGRATIONS, SCHEMA_PATH, Statement, Written, schema_statements
 
 
 class SqliteStore:
@@ -38,11 +38,14 @@ class SqliteStore:
         self.connection.commit()
         return cursor.lastrowid
 
-    async def batch(self, statements: list[Statement]) -> None:
+    async def batch(self, statements: list[Statement]) -> list[Written]:
+        done = []
         try:
             for sql, params in statements:
-                self.connection.execute(sql, tuple(params))
+                cursor = self.connection.execute(sql, tuple(params))
+                done.append((max(0, cursor.rowcount), cursor.lastrowid))
             self.connection.commit()
+            return done
         except Exception:
             self.connection.rollback()
             raise

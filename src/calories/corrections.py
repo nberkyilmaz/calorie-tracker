@@ -213,10 +213,9 @@ async def _fix_workout(t: Tracker, row: dict[str, Any], changes: dict[str, Any],
 
 async def _sets_of(t: Tracker, workout: dict[str, Any]) -> list[dict[str, Any]]:
     """The sets that belong to a workout, removed ones too: the day's, when it is the day's only gym workout."""
-    gym = await t.store.all(
-        "SELECT id FROM workouts WHERE date = ? AND deleted_at IS NULL AND summary LIKE 'Gym%'", (workout["date"],)
-    )
-    return (await sessions.on(t.store, workout["date"]))[1] if [w["id"] for w in gym] == [workout["id"]] else []
+    rows = await t.store.all(f"SELECT id, summary FROM workouts WHERE date = ? AND deleted_at IS NULL AND {sessions.IS_GYM}", (workout["date"],))
+    gym = [row["id"] for row in rows if lifts.gym_parts(row["summary"])]
+    return (await sessions.on(t.store, workout["date"]))[1] if gym == [workout["id"]] else []
 
 
 async def _fix_set(t: Tracker, row: dict[str, Any], changes: dict[str, Any], when: date) -> Reply:

@@ -158,7 +158,7 @@ class Tracker:
         if not items:
             return Reply("Nothing to log: give at least one item.", error=True)
         when = await self.day(day)
-        clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
+        clock = sleep.clock_or(time) or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
         foods = await self.food_objects()
         statements, said, problems, logged = [], [], [], []
         for item in items:
@@ -579,11 +579,13 @@ class Tracker:
         if lb is None:
             return Reply(f"{weight:g} {unit} doesn't look like a body weight; nothing logged.", error=True)
         when = await self.day(day)
-        clock = time or ((await self.local_now()).strftime("%H:%M") if when == await self.today() else None)
-        earlier = await one(
-            self.store, "SELECT * FROM weigh_ins WHERE date = ? AND kind = 'morning' AND deleted_at IS NULL ORDER BY id LIMIT 1",
-            (when.isoformat(),),
-        )
+        mornings = "SELECT * FROM weigh_ins WHERE date = ? AND kind = 'morning' AND deleted_at IS NULL ORDER BY id LIMIT 1"
+        earlier = await one(self.store, mornings, (when.isoformat(),))
+        now = await self.local_now()
+        if earlier and kind == "morning" and when == await self.today() != now.date() and now.hour >= targets.day_ends - 1:
+            # Up before the day was due to end, and weighed: that is the new day's morning, not another of the last one's.
+            when, earlier = now.date(), await one(self.store, mornings, (now.date().isoformat(),))
+        clock = sleep.clock_or(time) or (now.strftime("%H:%M") if when in (await self.today(), now.date()) else None)
         asked = kind
         if kind not in ("morning", "daytime", "other"):
             kind = "other" if earlier else "morning"
@@ -624,23 +626,32 @@ class Tracker:
         """A gym session joins the one the day already has: there is one a day."""
         when = await self.day(day)
         summary = lifts.gym_summary(summary)
-        gym, sets = await sessions.on(self.store, when.isoformat()) if lifts.gym_parts(summary) else (None, [])
-        workout = gym or {"date": when.isoformat(), "summary": summary, "said": summary if lifts.gym_parts(summary) else None}
+        unit, gym, twice = (await self.targets()).unit, None, None
+
+        def told(there: dict[str, Any] | None, sets: list[dict[str, Any]]) -> dict[str, Any]:
+            """The session there is, or a new one, with what is said now."""
+            nonlocal gym
+            gym = there
+            workout = dict(sessions.times_said(there or {"date": when.isoformat(), "summary": summary, "said": ""}, start, end, minutes))
+            workout["kcal_estimate"] = kcal_estimate if kcal_estimate is not None else workout.get("kcal_estimate")
+            name, line = sessions.joined(sessions.said(there, sets) if there else "", summary)
+            lines = [workout.get("details"), line, details.strip() if details and details.strip() not in (workout.get("details") or "") else None]
+            workout["said"], workout["details"] = name, "\n".join(part for part in lines if part) or None
+            return sessions.rewritten(workout, sessions.kept(sets), sets, unit)
+
         try:
-            workout = sessions.times_said(workout, start, end, minutes)
+            if lifts.gym_parts(summary):
+                read = await sessions.on(self.store, when.isoformat())
+                workout = await sessions.write(self.store, when.isoformat(), told, read)
+            else:
+                workout = {"date": when.isoformat(), "summary": summary, "kcal_estimate": kcal_estimate, "details": details}
+                workout = dict(sessions.times_said(workout, start, end, minutes))
+                twice = await one(
+                    self.store, "SELECT id FROM workouts WHERE date = ? AND summary = ? AND deleted_at IS NULL", (when.isoformat(), summary)
+                )
+                workout["id"] = await self.store.run(*sessions.save(workout))
         except ValueError as error:
             return Reply(f"Nothing logged: {error}.", error=True)
-        workout["kcal_estimate"] = kcal_estimate if kcal_estimate is not None else workout.get("kcal_estimate")
-        if details and details.strip() not in (workout.get("details") or ""):
-            workout["details"] = "\n".join(part for part in (workout.get("details"), details.strip()) if part)
-        if workout.get("said") is not None or gym:
-            if gym:
-                workout["said"] = sessions.joined(sessions.said(gym, sets), summary)
-            workout = sessions.rewritten(workout, sessions.kept(sets), sets, (await self.targets()).unit)
-        twice = not gym and await one(
-            self.store, "SELECT id FROM workouts WHERE date = ? AND summary = ? AND deleted_at IS NULL", (when.isoformat(), workout["summary"])
-        )
-        new_id = await self.store.run(*sessions.save(workout))
         text = f"Added to the gym session already logged that day: {workout['summary']}" if gym else f"Logged {workout['summary']}"
         if length := sessions.length_text(workout):
             text += f", {length}"
@@ -649,7 +660,7 @@ class Tracker:
         text += ". Not eaten back: the food target stays the same."
         if twice:
             text += " The same one was already logged that day; if it is the same, take this one out with remove_entry 'last workout'."
-        return Reply(text + await self.filed(when), {"id": gym["id"] if gym else new_id, "date": when.isoformat(), "joined": bool(gym)})
+        return Reply(text + await self.filed(when), {"id": workout["id"], "date": when.isoformat(), "joined": bool(gym)})
 
     async def log_event(self, text: str, day: str | None = None, about: str | None = None) -> Reply:
         when = await self.day(day)
@@ -666,13 +677,14 @@ class Tracker:
     async def log_sleep(self, asleep: str | None = None, awake: str | None = None, hours: float | None = None,
                         feel: float | None = None, day: str | None = None, note: str | None = None) -> Reply:
         """One night per day: saying more about it, or something else, changes the same night."""
-        when = await self.day(day)
-        now = await self.local_now()
-        if not day and when != now.date() and awake and sleep.is_past(awake, now):
-            when = now.date()  # up before the day was due to end: this is the night that ends it
-        before = await one(
-            self.store, "SELECT * FROM sleep WHERE date = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", (when.isoformat(),)
-        )
+        when, now = await self.day(day), await self.local_now()
+        nights = "SELECT * FROM sleep WHERE date = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1"
+        before = await one(self.store, nights, (when.isoformat(),))
+        if when == await self.today() != now.date():
+            # Up before the day was due to end: this is the night that ends it, whatever date comes with it. A time for waking up
+            # that is still to come was this morning's, and without one a second night can only be the new one.
+            if sleep.is_past(awake, now) if awake else before and hours is not None and now.hour >= (await self.targets()).day_ends - 1:
+                when, before = now.date(), await one(self.store, nights, (now.date().isoformat(),))
         try:
             night = sleep.merge(before, {"asleep": asleep, "awake": awake, "hours": hours, "feel": feel, "note": note})
         except ValueError as error:
@@ -734,10 +746,11 @@ class Tracker:
             }
             for item, name in zip(items, names)
         ]
-        gym, day_sets = await sessions.on(self.store, when.isoformat())
-        before = sessions.kept(day_sets)
+        read = await sessions.on(self.store, when.isoformat())
+        before = sessions.kept(read[1])
         repeated = [] if again else sessions.repeated(new, before)
-        new = [row for row in new if row not in repeated]
+        new = [row for row in new if not any(row is other for other in repeated)]
+        alike = [] if again else sessions.look_alike(new, before)
         known = "; ".join(lifts.set_line(r["exercise"], r["sets"], r["reps"], r["weight_lb"], targets.unit) for r in repeated)
         if repeated and not new:
             return Reply(
@@ -766,13 +779,21 @@ class Tracker:
                 goal = targets.load(goals[name]).split()[0]
                 text += f"; {targets.whole(gap)} {targets.unit} from {goal}" if gap > 0 else f"; past the {goal} goal"
             said.append(text)
-        workout = gym or {"date": when.isoformat(), "summary": "Gym", "said": ""}
-        if when == await self.today():
-            workout = sessions.times_logged(workout, (await self.local_now()).strftime("%H:%M"), len(before))
-        workout = sessions.rewritten(workout, before + new, day_sets + new, targets.unit)
-        statements.append(sessions.save(workout))
-        await self.store.batch(statements)
+        clock = (await self.local_now()).strftime("%H:%M") if when == await self.today() else None
+        pending = list(new)  # not in the table yet, the first time
+
+        def lifted(there: dict[str, Any] | None, sets: list[dict[str, Any]]) -> dict[str, Any]:
+            workout = there or {"date": when.isoformat(), "summary": "Gym", "said": ""}
+            if clock:
+                workout = sessions.times_logged(workout, clock, len(before))
+            every = sets + pending
+            pending.clear()
+            return sessions.rewritten(workout, sessions.kept(every), every, targets.unit)
+
+        workout = await sessions.write(self.store, when.isoformat(), lifted, read, statements)
         text = "Logged " + "; ".join(said) + ". " + lifts.sorted_under([row["exercise"] for row in new])
+        if alike:
+            text += " All of these were logged before that day. If it is the same list again and not another round, take them out with remove_entry."
         if repeated:
             text += f" Already logged that day, so not saved twice: {known}. If they did it a second time, log it with again true."
         return Reply(text + await self.filed(when), {
