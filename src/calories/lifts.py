@@ -10,6 +10,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any
 
 from .analytics import estimated_max, lift_name, load_text
@@ -160,11 +161,12 @@ TRAINING_NOTE = re.compile(r"^\s*(?:training|gym|workout|lifting)\s+(?:note|plan
 PLAN = re.compile(r"\bplan(?:s|ned)?\b", re.I)
 
 
+@lru_cache(maxsize=1024)  # the same few dozen names, asked about again for every set
 def classify(name: str) -> Exercise | None:
     """The exercise a logged name is about: the longest match, so 'leg curl' isn't a curl."""
-    best, width = None, 0
+    best, width, text = None, 0, plain(name)
     for pattern, exercise in _COMPILED:
-        for match in pattern.finditer(plain(name)):
+        for match in pattern.finditer(text):
             if match.end() - match.start() > width:
                 best, width = exercise, match.end() - match.start()
     return best
@@ -172,11 +174,8 @@ def classify(name: str) -> Exercise | None:
 
 def mentioned(text: str) -> list[Exercise]:
     """The exercises free text names, in its order, each once."""
-    spans = [
-        (match.start(), match.end(), exercise)
-        for pattern, exercise in _COMPILED
-        for match in pattern.finditer(plain(text))
-    ]
+    text = plain(text)
+    spans = [(match.start(), match.end(), exercise) for pattern, exercise in _COMPILED for match in pattern.finditer(text)]
     taken: list[tuple[int, int, Exercise]] = []
     for start, end, exercise in sorted(spans, key=lambda s: (s[0] - s[1], s[0])):
         if all(end <= a or start >= b for a, b, _ in taken):
@@ -220,6 +219,7 @@ def gym_parts(summary: str) -> list[str]:
     return [part.strip() for part in summary.split(";") if part.strip().lower().startswith("gym")]
 
 
+@lru_cache(maxsize=1024)
 def without_exercises(text: str) -> str:
     """Plain text with the exercises it names taken out."""
     text = plain(text)
